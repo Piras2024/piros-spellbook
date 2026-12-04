@@ -1,0 +1,403 @@
+#!/usr/bin/env bash
+# kilo-guard — session cost guard for Kilo (reads kilo.db READ-ONLY).
+#
+# Commands:
+#   check [-v] [session-id-prefix]   resume guard: warn before reopening an
+#                                    expensive session that went idle long
+#                                    enough for the provider cache to expire.
+#   watch [--once] [--dry-run]       cron/loop pass: nudge the hottest idle
+#                                    session (one injected turn) to write its
+#                                    handoff now. One nudge per session.
+#   status                           last watch events + armed markers
+#   mark-clear <session-id-prefix>   re-arm nudging for a session
+#
+# Config: ~/.config/kilo/session-guard.jsonc (flat single-line keys, //
+# comments ok) or KILO_GUARD_<UPPER_KEY> env vars. See SKILL.md.
+#
+# Measured cache TTL (Dec 2026 probes): prefix cache fully reliable ≤60s
+# idle; progressive chunk-wise expiry ~2-10 min; after that only the first
+# ~19.3k tokens survive — everything beyond re-sends at full price.
+#
+# Exit codes: 0 ok · 1 error · 3 check: expensive-idle warning · 4 no session
+#
+# Environment notes (this machine): sqlite3/python3 not on PATH — resolved
+# via miniconda; the kilo binary is not on PATH — resolved from the
+# vscode-server extension dir.
+
+set -euo pipefail
+
+die()  { printf 'kilo-guard: %s\n' "$1" >&2; exit "${2:-1}"; }
+warn() { printf 'kilo-guard: %s\n' "$1" >&2; }
+info() { printf '%s\n' "$1"; }
+
+usage() {
+  cat <<'EOF'
+usage: kilo-guard <command> [args]
+
+commands:
+  check [-v] [session-id-prefix]  resume guard (default: latest top-level
+                                  session in the current directory)
+  watch [--once] [--dry-run]      nudge the hottest idle session to hand off
+  status                          watch log tail + armed markers
+  mark-clear <session-id-prefix>  re-arm nudging for a session
+
+config: ~/.config/kilo/session-guard.jsonc or KILO_GUARD_* env vars
+docs:   SKILL.md next to this script
+EOF
+  exit 1
+}
+
+[[ $# -ge 1 ]] || usage
+cmd="$1"; shift
+
+# --- config ---------------------------------------------------------------
+
+CONFIG="${KILO_GUARD_CONFIG:-$HOME/.config/kilo/session-guard.jsonc}"
+
+cfg() { # cfg KEY DEFAULT — env KILO_GUARD_KEY wins, then config file
+  local key="$1" def="$2" env_key line val=""
+  env_key="KILO_GUARD_${key^^}"
+  if [[ -n "${!env_key:-}" ]]; then printf '%s' "${!env_key}"; return 0; fi
+  if [[ -f "$CONFIG" ]]; then
+    line="$(sed 's://.*$::' "$CONFIG" \
+      | grep -E "^[[:space:]]*\"?${key}\"?[[:space:]]*:" \
+      | head -n 1 || true)"
+    if [[ -n "$line" ]]; then
+      val="$(printf '%s' "$line" \
+        | sed -E 's/^[^:]+:[[:space:]]*//' \
+        | sed 's/[[:space:]]*$//; s/,$//' | tr -d '"')"
+      val="${val/#\~/$HOME}"
+    fi
+  fi
+  printf '%s' "${val:-$def}"
+}
+
+bool() { # normalize 1/true/yes → 1, else 0
+  case "$1" in 1|true|yes|on) echo 1 ;; *) echo 0 ;; esac
+}
+
+DB_PATH="$(cfg db_path "$HOME/.local/share/kilo/kilo.db")"
+IDLE_SECS="$(cfg idle_seconds 120)"
+MIN_CONTEXT="$(cfg min_context 50000)"
+SURVIVE="$(cfg surviving_prefix 19300)"
+HANDOFF_DIR="$(cfg handoff_dir /tmp/kilo)"
+STATE_DIR="$(cfg state_dir "${XDG_CACHE_HOME:-$HOME/.cache}/kilo/session-guard")"
+IGNORE_SUB="$(bool "$(cfg ignore_subagents true)")"
+REQUIRE_NO_TUI="$(bool "$(cfg require_no_tui false)")"
+AUTO_APPROVE="$(bool "$(cfg run_auto_approve false)")"
+RUN_AGENT="$(cfg run_agent code)"
+NUDGE_TIMEOUT="$(cfg nudge_timeout_seconds 300)"
+INTERVAL="$(cfg watch_interval_seconds 60)"
+
+DEFAULT_PROMPT='This is an automated nudge from session-guard (not the user).%N%Context check: this session holds ≈ %CONTEXT% tokens and has been idle for ≈ %IDLE_MIN% minutes. The provider prompt cache has expired — only the first ~19.3k tokens survive, so any further turn re-sends ≈ %RESEND% tokens at full price.%N%Do exactly this now, then stop:%N%1. Check %HANDOFF_DIR% for an existing handoff-*.md from this thread; if there is one and you can write there, extend it instead of duplicating.%N%2. Otherwise write a fresh handoff to %WORKSPACE_HANDOFF% using your file-write tool (inside your workspace — permitted). Contents: title + date; pointer to the previous handoff if any; a "★ NEXT SESSION STARTS HERE" section with the concrete next steps; key state and decisions; open items; redact secrets.%N%3. If a write is denied, do not retry or block — use the other path.%N%4. Reply with only the final handoff path.%N%Do not start any new work and do not run commands you were not already asked to run.'
+NUDGE_PROMPT="$(cfg nudge_prompt "$DEFAULT_PROMPT")"
+
+# --- binaries -------------------------------------------------------------
+
+PY3="$(command -v python3 || true)"
+[[ -n "$PY3" && -x "$PY3" ]] || PY3="$HOME/miniconda3/bin/python3"
+
+SQLITE_BIN="$(cfg sqlite_bin auto)"
+if [[ "$SQLITE_BIN" == "auto" || ! -x "$SQLITE_BIN" ]]; then
+  SQLITE_BIN="$(command -v sqlite3 || true)"
+  [[ -z "$SQLITE_BIN" ]] && SQLITE_BIN="$HOME/miniconda3/bin/sqlite3"
+fi
+[[ -x "$SQLITE_BIN" ]] || SQLITE_BIN="python"
+
+sqlexec_ro() { # sqlexec_ro SQL — DB_PATH opened read-only
+  if [[ "$SQLITE_BIN" == "python" ]]; then
+    "$PY3" - "$DB_PATH" "$1" <<'PYEOF'
+import sqlite3, sys
+con = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+for row in con.execute(sys.argv[2]):
+    print("|".join("" if v is None else str(v) for v in row))
+PYEOF
+  else
+    "$SQLITE_BIN" "file:${DB_PATH}?mode=ro" "$1"
+  fi
+}
+
+KILO_BIN="$(cfg kilo_bin auto)"
+if [[ "$KILO_BIN" == "auto" ]]; then
+  KILO_BIN="$(command -v kilo || true)"
+  if [[ -z "$KILO_BIN" ]]; then
+    KILO_BIN="$(ls -1d "$HOME"/.vscode-server/extensions/kilocode.kilo-code-*-linux-x64/bin/kilo 2>/dev/null | sort -V | tail -n 1 || true)"
+  fi
+fi
+
+esc_sql() { printf '%s' "$1" | sed "s/'/''/g"; }
+
+fmt_k() { # tokens → human
+  local n="$1"
+  if   (( n >= 1000000 )); then printf '%d.%dM' $((n/1000000)) $(((n%1000000)/100000))
+  elif (( n >= 10000   )); then printf '%dk' $(( (n+500)/1000 ))
+  elif (( n >= 1000    )); then printf '%d.%dk' $((n/1000)) $(((n%1000)/100))
+  else printf '%d' "$n"; fi
+}
+
+fmt_age() { # seconds → human
+  local s="$1"
+  if   (( s < 90    )); then printf '%ds' "$s"
+  elif (( s < 5400  )); then printf '%dm' $(( (s+30)/60 ))
+  elif (( s < 172800)); then printf '%dh' $(( (s+1800)/3600 ))
+  else printf '%dd' $(( (s+43200)/86400 )); fi
+}
+
+require_db() { [[ -f "$DB_PATH" ]] || die "kilo.db not found: $DB_PATH (set db_path)"; }
+
+log() { mkdir -p "$STATE_DIR"; printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$STATE_DIR/watch.log"; }
+
+# Shared candidate CTE: last step-finish per session carries the full
+# context (tokens.total = input + output + reasoning + cache.read/write).
+SF_CTE="WITH sf AS (
+  SELECT p.session_id,
+         CAST(json_extract(p.data,'\$.tokens.total') AS INTEGER) AS total,
+         ROW_NUMBER() OVER (PARTITION BY p.session_id ORDER BY p.time_updated DESC) AS rn
+  FROM part p
+  WHERE json_valid(p.data) AND json_extract(p.data,'\$.type')='step-finish'
+)"
+
+# session.time_updated only advances when a TURN completes — a session in
+# the middle of a long tool-using turn looks idle on that column alone.
+# Real activity = latest part write (parts stream in as the turn works).
+part_activity_sql() { # correlated MAX() per session, index-assisted
+  printf "(SELECT MAX(p2.time_updated) FROM part p2 WHERE p2.session_id = s.id)"
+}
+
+# A turn in flight may also buffer its parts for minutes, so staleness
+# alone is not enough: require the LAST flushed part to be a step-finish
+# (a turn boundary). Mid-turn the last part is a tool/step-start/text part.
+last_type_sql() { # correlated last-part type per session
+  printf "(SELECT json_extract(p3.data,'\$.type') FROM part p3 WHERE p3.session_id = s.id ORDER BY p3.time_updated DESC, p3.rowid DESC LIMIT 1)"
+}
+
+# --- check ----------------------------------------------------------------
+
+cmd_check() {
+  require_db
+  local verbose=0 idarg=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -v|--verbose) verbose=1 ;;
+      -h|--help) usage ;;
+      -*) die "check: unknown flag $1" ;;
+      *)  idarg="$1" ;;
+    esac
+    shift
+  done
+
+  local row
+  if [[ -n "$idarg" ]]; then
+    row="$(sqlexec_ro "${SF_CTE} SELECT s.id, s.directory, s.slug, s.title, s.time_updated, COALESCE(sf.total,0), $(part_activity_sql), $(last_type_sql) FROM session s LEFT JOIN sf ON sf.session_id=s.id AND sf.rn=1 WHERE s.id LIKE '$(esc_sql "$idarg")%' ORDER BY s.time_updated DESC LIMIT 2")" \
+      || die "db query failed"
+    [[ -n "$row" ]] || die "no session matches prefix: $idarg" 4
+    [[ "$(printf '%s\n' "$row" | wc -l)" -eq 1 ]] || die "prefix $idarg is ambiguous"
+  else
+    local pwd_esc; pwd_esc="$(esc_sql "$PWD")"
+    row="$(sqlexec_ro "${SF_CTE} SELECT s.id, s.directory, s.slug, s.title, s.time_updated, COALESCE(sf.total,0), $(part_activity_sql), $(last_type_sql) FROM session s LEFT JOIN sf ON sf.session_id=s.id AND sf.rn=1 WHERE s.parent_id IS NULL AND s.directory LIKE '${pwd_esc}%' ORDER BY (s.directory = '${pwd_esc}') DESC, s.time_updated DESC LIMIT 1")" \
+      || die "db query failed"
+    if [[ -z "$row" ]]; then
+      (( verbose )) && info "no prior session in $PWD"
+      exit 0
+    fi
+  fi
+
+  local IFS='|'
+  read -r sid sdir slug stitle stime sctx sact ltype <<< "$row"
+  local now idle
+  now="$(date +%s)"
+  if [[ -z "$sact" && -z "$ltype" ]]; then
+    (( verbose )) && info "$sid — no turns yet, nothing to guard"
+    exit 0
+  fi
+  if [[ "$ltype" != "step-finish" ]]; then
+    (( verbose )) && info "$(printf '%s — turn in flight (last part: %s), cache warm by definition' "$sid" "$ltype")"
+    exit 0
+  fi
+  local last_active=$(( stime > sact ? stime : sact ))
+  idle=$(( now - last_active/1000 ))
+  (( idle < 0 )) && idle=0
+  local resend=$(( sctx > SURVIVE ? sctx - SURVIVE : 0 ))
+
+  if (( sctx >= MIN_CONTEXT && idle >= IDLE_SECS )); then
+    {
+      printf '⚠ session-guard: resuming this session re-sends ≈%s tokens at full price\n' "$(fmt_k "$resend")"
+      printf '  session  %s "%s" (%s)\n' "$sid" "$stitle" "$slug"
+      printf '  context  %s tok · idle %s · cache: ≤60s safe / expires 2-10 min / ~19.3k survives\n' "$(fmt_k "$sctx")" "$(fmt_age "$idle")"
+      printf '  cheaper  /new + read the handoff first:\n'
+      local h h2 age
+      h="$(ls -t "$HANDOFF_DIR"/handoff-*.md 2>/dev/null | head -n 1 || true)"
+      h2="$sdir/.scratch/handoff-$slug.md"
+      [[ -f "$h2" ]] && { [[ -z "$h" ]] || [[ "$h2" -nt "$h" ]] && h="$h2"; }
+      if [[ -n "$h" ]]; then
+        age=$(( now - $(stat -c %Y "$h") ))
+        printf '           %s (%s old)\n' "$h" "$(fmt_age "$age")"
+      else
+        printf '           (no handoff found — write .scratch/handoff-%s.md before leaving)\n' "$slug"
+      fi
+      printf '  (exit 3 — make your kilo wrapper treat this as a stop if you want a hard block)\n'
+    } >&2
+    exit 3
+  fi
+
+  if (( verbose )); then
+    if (( sctx < MIN_CONTEXT )); then
+      info "$(printf '%s ctx=%s idle=%s — under min-context (%s), resume ok' "$sid" "$(fmt_k "$sctx")" "$(fmt_age "$idle")" "$(fmt_k "$MIN_CONTEXT")")"
+    else
+      info "$(printf '%s ctx=%s idle=%s — cache still warm, resume ok' "$sid" "$(fmt_k "$sctx")" "$(fmt_age "$idle")")"
+    fi
+  fi
+  exit 0
+}
+
+# --- watch ----------------------------------------------------------------
+
+watch_pass() {
+  local force_sid="${1:-}"
+  local now cutoff subcond row
+  now="$(date +%s)"
+  cutoff=$(( (now - IDLE_SECS) * 1000 ))
+  subcond=""
+  (( IGNORE_SUB )) && subcond=" AND s.parent_id IS NULL"
+
+  if [[ -n "$force_sid" ]]; then
+    row="$(sqlexec_ro "${SF_CTE} SELECT s.id, s.directory, s.slug, sf.total, s.time_updated, $(part_activity_sql), $(last_type_sql) FROM session s JOIN sf ON sf.session_id=s.id AND sf.rn=1 WHERE s.id LIKE '$(esc_sql "$force_sid")%' ORDER BY s.time_updated DESC LIMIT 1")" \
+      || { log "watch: db query failed"; return 0; }
+  else
+    row="$(sqlexec_ro "${SF_CTE} SELECT s.id, s.directory, s.slug, sf.total, s.time_updated, $(part_activity_sql), $(last_type_sql) FROM session s JOIN sf ON sf.session_id=s.id AND sf.rn=1 WHERE s.time_archived IS NULL AND s.time_compacting IS NULL AND s.time_updated < ${cutoff} AND sf.total >= ${MIN_CONTEXT}${subcond} ORDER BY sf.total DESC LIMIT 1")" \
+      || { log "watch: db query failed"; return 0; }
+  fi
+  if [[ -z "$row" ]]; then
+    [[ -n "$force_sid" ]] && log "watch: forced session not found: $force_sid"
+    return 0  # silent pass — keeps cron.log empty when idle
+  fi
+
+  local IFS='|'
+  read -r sid sdir slug sctx stime sact ltype <<< "$row"
+  local idle_min resend handoff ws_handoff marker
+  local last_active=$(( stime > sact ? stime : sact ))
+  # in-flight turn (parts still streaming): not idle, never nudge
+  (( last_active >= cutoff )) && return 0
+  if [[ "$ltype" != "step-finish" ]]; then
+    return 0  # turn in flight — silent, like an empty pass
+  fi
+  idle_min=$(( (now - last_active/1000)/60 ))
+  resend=$(( sctx - SURVIVE ))
+  handoff="$HANDOFF_DIR/handoff-$slug.md"
+  ws_handoff="$sdir/.scratch/handoff-$slug.md"
+  marker="$STATE_DIR/nudged/$sid"
+
+  if [[ -e "$marker" ]]; then
+    log "watch: skip (already nudged) sid=$sid"
+    return 0
+  fi
+  if [[ ! -d "$sdir" ]]; then
+    log "watch: skip (directory gone) sid=$sid dir=$sdir"
+    return 0
+  fi
+  if (( REQUIRE_NO_TUI )) && pgrep -f 'kilocode.*bin/kilo' >/dev/null 2>&1; then
+    log "watch: skip (kilo processes running) sid=$sid"
+    return 0
+  fi
+  [[ -x "$KILO_BIN" ]] || { log "watch: kilo binary not found — set kilo_bin"; return 0; }
+
+  local prompt tpl
+  tpl="$NUDGE_PROMPT"
+  tpl="${tpl//%N%/$'\n'}"
+  tpl="${tpl//%CONTEXT%/$(fmt_k "$sctx")}"
+  tpl="${tpl//%IDLE_MIN%/$idle_min}"
+  tpl="${tpl//%RESEND%/$(fmt_k "$resend")}"
+  tpl="${tpl//%HANDOFF_DIR%/$HANDOFF_DIR}"
+  tpl="${tpl//%HANDOFF%/$handoff}"
+  tpl="${tpl//%WORKSPACE_HANDOFF%/$ws_handoff}"
+  tpl="${tpl//%SLUG%/$slug}"
+  tpl="${tpl//%SESSION_ID%/$sid}"
+  prompt="$tpl"
+
+  local runlog="$STATE_DIR/nudge-$sid.log"
+  local extra_flags=()
+  (( AUTO_APPROVE )) && extra_flags+=(--auto)
+  [[ -n "$RUN_AGENT" && "$RUN_AGENT" != "none" ]] && extra_flags+=(--agent "$RUN_AGENT")
+
+  if [[ "${DRY_RUN:-0}" == 1 ]]; then
+    log "watch: DRY-RUN would nudge sid=$sid slug=$slug ctx=$(fmt_k "$sctx") idle=${idle_min}m prompt-> $runlog"
+    printf '%s\n' "$prompt" > "$runlog"
+    return 0
+  fi
+
+  if command -v timeout >/dev/null 2>&1; then
+    if timeout "$NUDGE_TIMEOUT" "$KILO_BIN" run "$prompt" -s "$sid" --dir "$sdir" ${extra_flags[@]+"${extra_flags[@]}"} >"$runlog" 2>&1; then
+      printf '%s|ctx=%s|idle=%s\n' "$now" "$sctx" "$idle_min" > "$marker"
+      log "watch: nudged sid=$sid slug=$slug ctx=$(fmt_k "$sctx") idle=${idle_min}m log=$runlog"
+    else
+      log "watch: nudge FAILED rc=$? sid=$sid slug=$slug log=$runlog"
+    fi
+  else
+    if "$KILO_BIN" run "$prompt" -s "$sid" --dir "$sdir" ${extra_flags[@]+"${extra_flags[@]}"} >"$runlog" 2>&1; then
+      printf '%s|ctx=%s|idle=%s\n' "$now" "$sctx" "$idle_min" > "$marker"
+      log "watch: nudged sid=$sid slug=$slug ctx=$(fmt_k "$sctx") idle=${idle_min}m log=$runlog"
+    else
+      log "watch: nudge FAILED rc=$? sid=$sid slug=$slug log=$runlog"
+    fi
+  fi
+}
+
+cmd_watch() {
+  require_db
+  mkdir -p "$STATE_DIR/nudged"
+  local once=0 force_sid=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --once) once=1 ;;
+      --dry-run) DRY_RUN=1 ;;
+      --session) shift; force_sid="${1:-}"; [[ -n "$force_sid" ]] || die "watch: --session needs an id prefix" ;;
+      -h|--help) usage ;;
+      *) die "watch: unknown arg $1" ;;
+    esac
+    shift
+  done
+  while :; do
+    watch_pass "$force_sid"
+    (( once )) && return 0
+    sleep "$INTERVAL"
+  done
+}
+
+# --- status / mark-clear --------------------------------------------------
+
+cmd_status() {
+  if [[ -f "$STATE_DIR/watch.log" ]]; then
+    info "== watch.log (last 15) =="
+    tail -n 15 "$STATE_DIR/watch.log"
+  else
+    info "no watch.log yet in $STATE_DIR"
+  fi
+  local m
+  for m in "$STATE_DIR"/nudged/*; do
+    [[ -e "$m" ]] || return 0
+    info "nudged: $(basename "$m") ($(cat "$m" 2>/dev/null || true))"
+  done
+}
+
+cmd_mark_clear() {
+  local prefix="${1:-}"
+  [[ -n "$prefix" ]] || usage
+  local hits=() m
+  for m in "$STATE_DIR"/nudged/"$prefix"*; do
+    [[ -e "$m" ]] && hits+=("$m")
+  done
+  (( ${#hits[@]} )) || die "no marker matches: $prefix"
+  rm -f "${hits[@]}"
+  info "re-armed: ${hits[*]}"
+}
+
+# --- dispatch -------------------------------------------------------------
+
+case "$cmd" in
+  check)      cmd_check "$@" ;;
+  watch)      cmd_watch "$@" ;;
+  status)     cmd_status ;;
+  mark-clear) cmd_mark_clear "$@" ;;
+  -h|--help|help) usage ;;
+  *) usage ;;
+esac
