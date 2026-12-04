@@ -466,13 +466,14 @@ cmd_install() {
     cat >> "$rc" <<EOF
 $RC_MARKER_START
 # session-guard: warn before reopening an expensive idle session
+export PATH="\$PATH:$(dirname "$SELF")"
 kilo() {
-  "$SELF" check || true
+  kilo-guard check || true
   command kilo "\$@"
 }
 $RC_MARKER_END
 EOF
-    info "bashrc: added kilo() wrapper — runs in new shells (source ~/.bashrc to use now)"
+    info "bashrc: added kilo() wrapper + kilo-guard on PATH — runs in new shells (source ~/.bashrc to use now)"
   fi
 
   if ! command -v crontab >/dev/null 2>&1; then
@@ -500,7 +501,7 @@ cmd_uninstall() {
   local rc="$HOME/.bashrc"
   if [[ -f "$rc" ]] && grep -qF "$RC_MARKER_START" "$rc"; then
     sed -i "/^$RC_MARKER_START\$/,/^$RC_MARKER_END\$/d" "$rc"
-    info "bashrc: kilo() wrapper removed"
+    info "bashrc: kilo() wrapper + PATH line removed"
   else
     info "bashrc: nothing to remove"
   fi
