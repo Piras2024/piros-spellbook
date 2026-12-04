@@ -48,6 +48,7 @@ commands:
   alert                           desktop-notify about the hottest idle session
   install                         wire bashrc wrapper + crontab lines
   uninstall                       remove both
+  resolve-kilo                    print the resolved kilo binary path
 
 config: ~/.config/kilo/session-guard.jsonc or KILO_GUARD_* env vars
 docs:   SKILL.md next to this script
@@ -126,13 +127,19 @@ PYEOF
   fi
 }
 
-KILO_BIN="$(cfg kilo_bin auto)"
-if [[ "$KILO_BIN" == "auto" ]]; then
-  KILO_BIN="$(command -v kilo || true)"
-  if [[ -z "$KILO_BIN" ]]; then
-    KILO_BIN="$(ls -1d "$HOME"/.vscode-server/extensions/kilocode.kilo-code-*-linux-x64/bin/kilo 2>/dev/null | sort -V | tail -n 1 || true)"
+resolve_kilo_bin() {
+  local v
+  v="$(cfg kilo_bin auto)"
+  if [[ "$v" == "auto" ]]; then
+    v="$(command -v kilo || true)"
+    if [[ -z "$v" ]]; then
+      v="$(ls -1d "$HOME"/.vscode-server/extensions/kilocode.kilo-code-*-linux-x64/bin/kilo 2>/dev/null | sort -V | tail -n 1 || true)"
+    fi
   fi
-fi
+  printf '%s' "$v"
+}
+
+KILO_BIN="$(resolve_kilo_bin)"
 
 esc_sql() { printf '%s' "$1" | sed "s/'/''/g"; }
 
@@ -469,11 +476,13 @@ $RC_MARKER_START
 export PATH="\$PATH:$(dirname "$SELF")"
 kilo() {
   kilo-guard check || true
+  local kilo_bin
+  kilo_bin="\$(kilo-guard resolve-kilo 2>/dev/null)" && { "\$kilo_bin" "\$@"; return; }
   command kilo "\$@"
 }
 $RC_MARKER_END
 EOF
-    info "bashrc: added kilo() wrapper + kilo-guard on PATH — runs in new shells (source ~/.bashrc to use now)"
+    info "bashrc: added kilo() wrapper (guard + launches the kilo binary; source ~/.bashrc to use now)"
   fi
 
   if ! command -v crontab >/dev/null 2>&1; then
@@ -524,6 +533,7 @@ case "$cmd" in
   mark-clear) cmd_mark_clear "$@" ;;
   install)    cmd_install ;;
   uninstall)  cmd_uninstall ;;
+  resolve-kilo) [[ -n "$KILO_BIN" && -x "$KILO_BIN" ]] && printf '%s\n' "$KILO_BIN" || die "kilo binary not found — set kilo_bin in config" ;;
   -h|--help|help) usage ;;
   *) usage ;;
 esac
