@@ -133,7 +133,8 @@ resolve_kilo_bin() {
   if [[ "$v" == "auto" ]]; then
     v="$(command -v kilo || true)"
     if [[ -z "$v" ]]; then
-      v="$(ls -1d "$HOME"/.vscode-server/extensions/kilocode.kilo-code-*-linux-x64/bin/kilo 2>/dev/null | sort -V | tail -n 1 || true)"
+      v="$(ls -1d "$HOME"/.vscode-server/extensions/kilocode.kilo-code-*/bin/kilo \
+             "$HOME"/.vscode/extensions/kilocode.kilo-code-*/bin/kilo 2>/dev/null | sort -V | tail -n 1 || true)"
     fi
   fi
   printf '%s' "$v"
