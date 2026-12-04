@@ -462,6 +462,26 @@ RC_MARKER_START="# >>> kilo-guard >>>"
 RC_MARKER_END="# <<< kilo-guard <<<"
 CRON_MARKER="kilo-guard watch --once"
 CRON_MARKER_ALERT="kilo-guard alert"
+PACK_ROOT="$(dirname "$(dirname "$(dirname "$(dirname "$(dirname "$SELF")")")")")"
+AGENTS_SRC="$PACK_ROOT/config/kilo/AGENTS.md"
+AGENTS_DST="$HOME/.config/kilo/AGENTS.md"
+
+sync_agents_link() { # version the global AGENTS.md from the pack
+  [[ -f "$AGENTS_SRC" ]] || { info "AGENTS.md: not in pack ($AGENTS_SRC), skipping"; return 0; }
+  if [[ -L "$AGENTS_DST" ]]; then
+    [[ "$(readlink "$AGENTS_DST")" == "$AGENTS_SRC" ]] && { info "AGENTS.md: symlink already in place"; return 0; }
+    rm "$AGENTS_DST"
+  elif [[ -f "$AGENTS_DST" ]]; then
+    if cmp -s "$AGENTS_SRC" "$AGENTS_DST"; then
+      rm "$AGENTS_DST"   # identical copy → upgrade to the symlink
+    else
+      warn "AGENTS.md: $AGENTS_DST differs from the pack — left untouched"
+      return 0
+    fi
+  fi
+  mkdir -p "$(dirname "$AGENTS_DST")" && ln -s "$AGENTS_SRC" "$AGENTS_DST"
+  info "AGENTS.md: symlinked to $AGENTS_SRC"
+}
 
 cmd_install() {
   [[ -f "$DB_PATH" ]] || warn "kilo.db not found at $DB_PATH — check will stay quiet until it exists"
@@ -504,7 +524,9 @@ EOF
     (crontab -l 2>/dev/null || true; printf '*/5 * * * * %s alert >> %s/cron.log 2>&1\n' "$SELF" "$STATE_DIR") | crontab -
     info "crontab: alert installed (every 5 min, desktop notification)"
   fi
+  sync_agents_link
   info "verify: crontab -l | grep kilo-guard · kilo-guard status · kilo-guard check -v"
+  info "remaining manual step: ~/.config/kilo/kilo.jsonc needs \"skills\": { \"paths\": [\"~/matt-skills/skills/engineering\", \"~/matt-skills/skills/productivity\"] }"
 }
 
 cmd_uninstall() {
@@ -516,10 +538,16 @@ cmd_uninstall() {
     info "bashrc: nothing to remove"
   fi
   if command -v crontab >/dev/null 2>&1 && crontab -l 2>/dev/null | grep -qF "$CRON_MARKER"; then
-    crontab -l 2>/dev/null | grep -vF "$CRON_MARKER" | grep -vF "$CRON_MARKER_ALERT" | crontab -
+    { crontab -l 2>/dev/null | grep -vF "$CRON_MARKER" | grep -vF "$CRON_MARKER_ALERT" || true; } | crontab -
     info "crontab: watch + alert lines removed"
   else
     info "crontab: nothing to remove"
+  fi
+  if [[ -L "$AGENTS_DST" && "$(readlink "$AGENTS_DST")" == "$AGENTS_SRC" ]]; then
+    rm "$AGENTS_DST"
+    info "AGENTS.md: symlink removed"
+  else
+    info "AGENTS.md: not managed here, left untouched"
   fi
   info "state kept in $STATE_DIR (markers, logs) — remove by hand if unwanted"
 }
