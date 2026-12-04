@@ -1,0 +1,347 @@
+#!/usr/bin/env bash
+# spec — ticket state machine for spec-implementer runs.
+# Contract: CONTRACT.md (contract-version: 1), same directory as this script.
+#
+# The runner parses only structured lines (Status / Blocked by / Turns and
+# friends) in ticket files; it never interprets ticket bodies. It touches
+# only git refs, worktrees under worktree_dir, and .scratch/ — never the
+# user's current checkout.
+#
+# Exit codes: 0 ok · 1 usage/state error · 2 merge conflict · 3 report rejected
+
+set -euo pipefail
+
+SELF="${BASH_SOURCE[0]}"
+die()  { printf 'spec: %s\n' "$1" >&2; exit "${2:-1}"; }
+info() { printf '%s\n' "$1"; }
+warn() { printf 'spec: %s\n' "$1" >&2; }
+
+usage() {
+  cat <<'EOF'
+usage: spec <command> <feature-slug> [args]
+
+commands:
+  init <slug>                     create integration/<slug> if missing
+  frontier <slug>                 list tickets ready to claim
+  claim <slug> <NN>               claim ticket: branch + worktree off integration
+  integrate <slug> <NN>           validate report, merge, mark resolved
+  accept <slug> <NN> [report]     validate a report only (no merge)
+  status <slug>                   ticket table from disk (recovery point)
+  prune <slug>                    remove worktrees of resolved tickets
+  spawn <slug> <NN>               run spawn_command with a wall-clock cap
+EOF
+  exit 1
+}
+
+[[ $# -ge 2 ]] || usage
+cmd="$1"; slug="$2"; shift 2
+
+# --- repo + config -------------------------------------------------------
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || die "run inside the target repo"
+CONFIG="$ROOT/.scratch/spec-runner.jsonc"
+
+cfg() { # cfg KEY DEFAULT — single-line JSONC; no // inside values
+  local key="$1" def="$2" line val
+  if [[ -f "$CONFIG" ]]; then
+    line="$(sed 's://.*$::' "$CONFIG" \
+      | grep -E "^[[:space:]]*\"?${key}\"?[[:space:]]*:" \
+      | head -n 1 || true)"
+    if [[ -n "$line" ]]; then
+      val="$(printf '%s' "$line" \
+        | sed -E 's/^[^:]+:[[:space:]]*//' \
+        | sed 's/[[:space:]]*$//; s/,$//' \
+        | tr -d '"')"
+      if [[ -n "$val" ]]; then
+        printf '%s' "$val"
+        return 0
+      fi
+    fi
+  fi
+  printf '%s' "$def"
+}
+
+MAIN_BRANCH="$(cfg main_branch main)"
+BRANCH_PREFIX="$(cfg branch_prefix "ticket/")"
+INT_PREFIX="$(cfg integration_prefix "integration/")"
+WT_DIR="$(cfg worktree_dir ".spec-worktrees")"
+MAX_TURNS="$(cfg max_turns_per_ticket 50)"
+MAX_LINES="$(cfg max_report_lines 30)"
+MAX_WALL="$(cfg max_wall_seconds 3600)"
+SPAWN_CMD="$(cfg spawn_command "")"
+
+READY="ready-for-agent"; CLAIMED="claimed"; RESOLVED="resolved"
+
+ISSUES="$ROOT/.scratch/$slug/issues"
+[[ -d "$ISSUES" ]] || die "no ticket dir: $ISSUES"
+
+INT_BRANCH="${INT_PREFIX}${slug}"
+INT_WT="$ROOT/$WT_DIR/$slug/_integration"
+
+# --- ticket helpers ------------------------------------------------------
+
+ticket_file() { # ticket_file NN -> path (tolerates padded and unpadded NN)
+  local nn="$1" f padded
+  [[ "$nn" =~ ^[0-9]+$ ]] || return 1
+  for f in "$ISSUES/$nn"-*.md; do
+    if [[ -e "$f" ]]; then
+      printf '%s' "$f"
+      return 0
+    fi
+  done
+  padded="$(printf '%02d' "$((10#$nn))")"
+  for f in "$ISSUES/$padded"-*.md; do
+    if [[ -e "$f" ]]; then
+      printf '%s' "$f"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Structured-line shape, all markdown bold variants:
+#   Status: v · **Status**: v · **Status:** v
+#   i.e. [*]* NAME [*]* : [*]* SPACE value
+# (no {0,2} intervals and no [[:space:]] classes: mawk supports neither)
+get_field() { # get_field FILE NAME -> value of first structured line in top 30
+  awk -v name="$2" '
+    NR<=30 && match($0, "^[ \\t]*[*]*" name "[*]*:[*]*[ \\t]*") {
+      print substr($0, RLENGTH + 1); exit
+    }' "$1"
+}
+
+get_status() { # get_status FILE
+  get_field "$1" "Status" | tr -d ' \t'
+}
+
+set_field() { # set_field FILE NAME VALUE — rewrite first structured line, top 30
+  local file="$1" name="$2" val="$3" tmp
+  tmp="$file.tmp.$$"
+  if ! awk -v name="$name" -v val="$name: $val" '
+      NR <= 30 && !done && $0 ~ ("^[ \\t]*[*]*" name "[*]*:[*]*[ \\t]*"){ print val; done = 1; next }
+      { print }
+      END { if (!done) exit 3 }' "$file" > "$tmp"; then
+    rm -f "$tmp"
+    die "no '$name:' line in $(basename "$file") (contract violation)" 1
+  fi
+  mv "$tmp" "$file"
+}
+
+blocker_nums() { # blocker_nums FILE -> numbers, one per line
+  get_field "$1" "Blocked by" | grep -oE '[0-9]+' || true
+}
+
+branch_for() { # branch_for TICKETPATH
+  local base; base="$(basename "$1" .md)"
+  printf '%s%s' "$BRANCH_PREFIX" "${base%%-*}"
+}
+
+report_for() { # report_for TICKETPATH
+  local base; base="$(basename "$1" .md)"
+  printf '%s/%s-report.md' "$ISSUES" "$base"
+}
+
+validate_report() { # validate_report REPORT
+  local report="$1" lines turns key
+  local re="^[[:space:]]*[*]*%s[*]*:[*]*[[:space:]]*"
+  [[ -f "$report" ]] || die "missing report: $report — the implementer must write it (CONTRACT.md)" 3
+  lines="$(wc -l < "$report")"
+  if (( lines > MAX_LINES )); then
+    die "report has $lines lines > max_report_lines=$MAX_LINES — summarize or split the ticket" 3
+  fi
+  for key in Ticket Files Tests Turns Deviations; do
+    grep -qE "$(printf "$re" "$key")" "$report" \
+      || die "report missing '$key:' field (CONTRACT.md)" 3
+  done
+  turns="$(awk '/^[ \\t]*[*]*Turns[*]*:[*]*[ \\t]*/ { print; exit }' "$report" | grep -oE '[0-9]+' || true)"
+  [[ -n "$turns" ]] || die "report has no numeric 'Turns:' value" 3
+  if (( turns < 1 || turns > MAX_TURNS )); then
+    die "Turns: $turns outside 1..max_turns_per_ticket=$MAX_TURNS — split the ticket and respawn" 3
+  fi
+}
+
+ensure_exclude() {
+  local ex="$ROOT/.git/info/exclude"
+  mkdir -p "$(dirname "$ex")"
+  if ! grep -qx "$WT_DIR" "$ex" 2>/dev/null; then
+    printf '%s\n' "$WT_DIR" >> "$ex"
+  fi
+}
+
+ensure_int_branch() {
+  if ! git show-ref --verify --quiet "refs/heads/$INT_BRANCH"; then
+    git branch "$INT_BRANCH" "$MAIN_BRANCH" || die "cannot create $INT_BRANCH from $MAIN_BRANCH" 1
+  fi
+}
+
+ensure_int_wt() {
+  if [[ ! -d "$INT_WT" ]]; then
+    mkdir -p "$(dirname "$INT_WT")"
+    ensure_int_branch
+    git worktree add "$INT_WT" "$INT_BRANCH" >/dev/null
+  fi
+}
+
+# --- commands ------------------------------------------------------------
+
+case "$cmd" in
+
+  init)
+    ensure_int_branch
+    info "$INT_BRANCH"
+    ;;
+
+  frontier)
+    for f in "$ISSUES"/*.md; do
+      if [[ ! -e "$f" ]]; then continue; fi
+      if [[ "$(get_status "$f")" != "$READY" ]]; then continue; fi
+      ok=1
+      while IFS= read -r b; do
+        if [[ -z "$b" ]]; then continue; fi
+        if ! bf="$(ticket_file "$b")"; then
+          warn "$(basename "$f"): blocked by missing ticket $b"
+          ok=0
+          continue
+        fi
+        if [[ "$(get_status "$bf")" != "$RESOLVED" ]]; then
+          ok=0
+        fi
+      done <<< "$(blocker_nums "$f")"
+      if [[ $ok -eq 1 ]]; then
+        info "$(basename "$f" .md)"
+      fi
+    done
+    ;;
+
+  claim)
+    nn="${1:-}"; [[ -n "$nn" ]] || usage
+    tf="$(ticket_file "$nn")" || die "no ticket $nn in $ISSUES" 1
+    st="$(get_status "$tf")"
+    if [[ "$st" != "$READY" ]]; then
+      die "ticket $(basename "$tf") status is '${st:-missing}', not '$READY'" 1
+    fi
+    base="$(basename "$tf" .md)"
+    branch="$(branch_for "$tf")"
+    if git show-ref --verify --quiet "refs/heads/$branch"; then
+      die "branch $branch already exists — integrate or delete it first" 1
+    fi
+    wt="$ROOT/$WT_DIR/$slug/$base"
+    ensure_int_branch
+    ensure_exclude
+    mkdir -p "$(dirname "$wt")"
+    git worktree add -b "$branch" "$wt" "$INT_BRANCH" >/dev/null
+    set_field "$tf" "Status" "$CLAIMED"
+    info "$wt"
+    ;;
+
+  integrate)
+    nn="${1:-}"; [[ -n "$nn" ]] || usage
+    tf="$(ticket_file "$nn")" || die "no ticket $nn in $ISSUES" 1
+    st="$(get_status "$tf")"
+    if [[ "$st" != "$CLAIMED" ]]; then
+      die "ticket $(basename "$tf") status is '${st:-missing}', not '$CLAIMED'" 1
+    fi
+    base="$(basename "$tf" .md)"
+    report="$(report_for "$tf")"
+    validate_report "$report"
+    ensure_int_wt
+    branch="$(branch_for "$tf")"
+    if ! git -C "$INT_WT" merge --no-ff "$branch" -m "integrate($slug): ticket ${base%%-*}"; then
+      warn "merge conflict for $branch — resolve in $INT_WT, commit, then rerun: spec integrate $slug $nn"
+      exit 2
+    fi
+    set_field "$tf" "Status" "$RESOLVED"
+    info "resolved: $base (merged into $INT_BRANCH)"
+    ;;
+
+  accept)
+    nn="${1:-}"; [[ -n "$nn" ]] || usage
+    tf="$(ticket_file "$nn")" || die "no ticket $nn in $ISSUES" 1
+    report=""
+    if [[ $# -ge 2 ]]; then
+      # after the global `shift 2`, the optional report path is $2
+      [[ -f "$2" ]] || die "report file not found: $2" 3
+      report="$2"
+    else
+      report="$(report_for "$tf")"
+    fi
+    validate_report "$report"
+    info "report ok: $report"
+    ;;
+
+  status)
+    printf '%-30s %-16s %-12s %s\n' TICKET STATUS BLOCKERS REPORT
+    for f in "$ISSUES"/*.md; do
+      if [[ ! -e "$f" ]]; then continue; fi
+      base="$(basename "$f" .md)"
+      st="$(get_status "$f")"
+      nb="$(blocker_nums "$f" | tr '\n' ',')"
+      nb="${nb%,}"
+      if [[ -z "$nb" ]]; then nb="-"; fi
+      rep="-"
+      if [[ -f "$(report_for "$f")" ]]; then rep="yes"; fi
+      printf '%-30s %-16s %-12s %s\n' "$base" "${st:-missing}" "$nb" "$rep"
+    done
+    info "---"
+    info "integration branch: $INT_BRANCH (worktree: $( [[ -d "$INT_WT" ]] && echo "$INT_WT" || echo none))"
+    ;;
+
+  prune)
+    removed=0
+    claimed=0
+    for f in "$ISSUES"/*.md; do
+      if [[ ! -e "$f" ]]; then continue; fi
+      st="$(get_status "$f")"
+      if [[ "$st" == "$CLAIMED" ]]; then claimed=$((claimed + 1)); fi
+      if [[ "$st" != "$RESOLVED" ]]; then continue; fi
+      base="$(basename "$f" .md)"
+      wt="$ROOT/$WT_DIR/$slug/$base"
+      if [[ -d "$wt" ]]; then
+        if ! git worktree remove "$wt" >/dev/null 2>&1; then
+          git worktree remove --force "$wt" >/dev/null 2>&1 \
+            || die "could not remove worktree $wt" 1
+        fi
+        removed=$((removed + 1))
+      fi
+    done
+    if [[ -d "$INT_WT" && $claimed -eq 0 ]]; then
+      if [[ -z "$(bash "$SELF" frontier "$slug")" ]]; then
+        git worktree remove "$INT_WT" >/dev/null 2>&1 || true
+        info "integration worktree removed (branch $INT_BRANCH kept)"
+      fi
+    fi
+    git worktree prune
+    info "pruned $removed ticket worktree(s)"
+    ;;
+
+  spawn)
+    nn="${1:-}"; [[ -n "$nn" ]] || usage
+    if [[ -z "$SPAWN_CMD" ]]; then
+      die "set spawn_command in $CONFIG (or spawn the subagent manually)" 1
+    fi
+    tf="$(ticket_file "$nn")" || die "no ticket $nn in $ISSUES" 1
+    st="$(get_status "$tf")"
+    if [[ "$st" != "$CLAIMED" ]]; then
+      die "claim the ticket first: spec claim $slug $nn" 1
+    fi
+    base="$(basename "$tf" .md)"
+    wt="$ROOT/$WT_DIR/$slug/$base"
+    branch="$(branch_for "$tf")"
+    rcmd="$SPAWN_CMD"
+    rcmd="${rcmd//\{ticket\}/$tf}"
+    rcmd="${rcmd//\{worktree\}/$wt}"
+    rcmd="${rcmd//\{report\}/$(report_for "$tf")}"
+    rcmd="${rcmd//\{branch\}/$branch}"
+    rcmd="${rcmd//\{turns\}/$MAX_TURNS}"
+    rcmd="${rcmd//\{wall\}/$MAX_WALL}"
+    if command -v timeout >/dev/null 2>&1; then
+      exec timeout "$MAX_WALL" bash -c "$rcmd"
+    else
+      exec bash -c "$rcmd"
+    fi
+    ;;
+
+  *)
+    usage
+    ;;
+esac
