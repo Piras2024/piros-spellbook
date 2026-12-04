@@ -10,7 +10,9 @@
 #                                    handoff now. One nudge per session.
 #   status                           last watch events + armed markers
 #   mark-clear <session-id-prefix>   re-arm nudging for a session
-#   install                          wire the bashrc wrapper + crontab line
+#   alert                            desktop-notify about the hottest idle
+#                                    session (covers the VS Code extension)
+#   install                          wire the bashrc wrapper + crontab lines
 #   uninstall                        remove both
 #
 # Config: ~/.config/kilo/session-guard.jsonc (flat single-line keys, //
@@ -43,7 +45,8 @@ commands:
   watch [--once] [--dry-run]      nudge the hottest idle session to hand off
   status                          watch log tail + armed markers
   mark-clear <session-id-prefix>  re-arm nudging for a session
-  install                         wire bashrc wrapper + crontab line
+  alert                           desktop-notify about the hottest idle session
+  install                         wire bashrc wrapper + crontab lines
   uninstall                       remove both
 
 config: ~/.config/kilo/session-guard.jsonc or KILO_GUARD_* env vars
@@ -93,6 +96,7 @@ AUTO_APPROVE="$(bool "$(cfg run_auto_approve false)")"
 RUN_AGENT="$(cfg run_agent code)"
 NUDGE_TIMEOUT="$(cfg nudge_timeout_seconds 300)"
 INTERVAL="$(cfg watch_interval_seconds 60)"
+ALERT_COOLDOWN="$(cfg alert_cooldown_seconds 1800)"
 
 DEFAULT_PROMPT='This is an automated nudge from session-guard (not the user).%N%Context check: this session holds ≈ %CONTEXT% tokens and has been idle for ≈ %IDLE_MIN% minutes. The provider prompt cache has expired — only the first ~19.3k tokens survive, so any further turn re-sends ≈ %RESEND% tokens at full price.%N%Do exactly this now, then stop:%N%1. Check %HANDOFF_DIR% for an existing handoff-*.md from this thread; if there is one and you can write there, extend it instead of duplicating.%N%2. Otherwise write a fresh handoff to %WORKSPACE_HANDOFF% using your file-write tool (inside your workspace — permitted). Contents: title + date; pointer to the previous handoff if any; a "★ NEXT SESSION STARTS HERE" section with the concrete next steps; key state and decisions; open items; redact secrets.%N%3. If a write is denied, do not retry or block — use the other path.%N%4. Reply with only the final handoff path.%N%Do not start any new work and do not run commands you were not already asked to run.'
 NUDGE_PROMPT="$(cfg nudge_prompt "$DEFAULT_PROMPT")"
@@ -255,38 +259,45 @@ cmd_check() {
   exit 0
 }
 
-# --- watch ----------------------------------------------------------------
+# --- candidate discovery (shared by watch + alert) --------------------------
 
-watch_pass() {
-  local force_sid="${1:-}"
-  local now cutoff subcond row
+discover_candidate() { # $1 = optional forced session-id prefix
+  # stdout: sid|sdir|slug|sctx|idle_s  · rc: 0 candidate · 1 db error · 2 none · 3 warm/in-flight
+  local force_sid="${1:-}" now cutoff subcond row
   now="$(date +%s)"
   cutoff=$(( (now - IDLE_SECS) * 1000 ))
   subcond=""
   (( IGNORE_SUB )) && subcond=" AND s.parent_id IS NULL"
 
   if [[ -n "$force_sid" ]]; then
-    row="$(sqlexec_ro "${SF_CTE} SELECT s.id, s.directory, s.slug, sf.total, s.time_updated, $(part_activity_sql), $(last_type_sql) FROM session s JOIN sf ON sf.session_id=s.id AND sf.rn=1 WHERE s.id LIKE '$(esc_sql "$force_sid")%' ORDER BY s.time_updated DESC LIMIT 1")" \
-      || { log "watch: db query failed"; return 0; }
+    row="$(sqlexec_ro "${SF_CTE} SELECT s.id, s.directory, s.slug, sf.total, s.time_updated, $(part_activity_sql), $(last_type_sql) FROM session s JOIN sf ON sf.session_id=s.id AND sf.rn=1 WHERE s.id LIKE '$(esc_sql "$force_sid")%' ORDER BY s.time_updated DESC LIMIT 1")" || return 1
   else
-    row="$(sqlexec_ro "${SF_CTE} SELECT s.id, s.directory, s.slug, sf.total, s.time_updated, $(part_activity_sql), $(last_type_sql) FROM session s JOIN sf ON sf.session_id=s.id AND sf.rn=1 WHERE s.time_archived IS NULL AND s.time_compacting IS NULL AND s.time_updated < ${cutoff} AND sf.total >= ${MIN_CONTEXT}${subcond} ORDER BY sf.total DESC LIMIT 1")" \
-      || { log "watch: db query failed"; return 0; }
+    row="$(sqlexec_ro "${SF_CTE} SELECT s.id, s.directory, s.slug, sf.total, s.time_updated, $(part_activity_sql), $(last_type_sql) FROM session s JOIN sf ON sf.session_id=s.id AND sf.rn=1 WHERE s.time_archived IS NULL AND s.time_compacting IS NULL AND s.time_updated < ${cutoff} AND sf.total >= ${MIN_CONTEXT}${subcond} ORDER BY sf.total DESC LIMIT 1")" || return 1
   fi
-  if [[ -z "$row" ]]; then
-    [[ -n "$force_sid" ]] && log "watch: forced session not found: $force_sid"
-    return 0  # silent pass — keeps cron.log empty when idle
-  fi
+  [[ -z "$row" ]] && return 2
 
   local IFS='|'
+  local sid sdir slug sctx stime sact ltype
   read -r sid sdir slug sctx stime sact ltype <<< "$row"
-  local idle_min resend handoff ws_handoff marker
   local last_active=$(( stime > sact ? stime : sact ))
-  # in-flight turn (parts still streaming): not idle, never nudge
-  (( last_active >= cutoff )) && return 0
-  if [[ "$ltype" != "step-finish" ]]; then
-    return 0  # turn in flight — silent, like an empty pass
-  fi
-  idle_min=$(( (now - last_active/1000)/60 ))
+  (( last_active >= cutoff )) && return 3
+  [[ "$ltype" != "step-finish" ]] && return 3  # turn boundary not flushed
+  printf '%s|%s|%s|%s|%s\n' "$sid" "$sdir" "$slug" "$sctx" "$(( now - last_active/1000 ))"
+}
+
+# --- watch ----------------------------------------------------------------
+
+watch_pass() {
+  local row rc=0
+  row="$(discover_candidate "${1:-}")" || rc=$?
+  case "$rc" in
+    1) log "watch: db query failed"; return 0 ;;
+    2|3) return 0 ;;  # silent pass — keeps cron.log empty when idle
+  esac
+
+  local IFS='|'
+  read -r sid sdir slug sctx idle_s <<< "$row"
+  local idle_min=$(( (idle_s + 30)/60 )) resend handoff ws_handoff marker
   resend=$(( sctx - SURVIVE ))
   handoff="$HANDOFF_DIR/handoff-$slug.md"
   ws_handoff="$sdir/.scratch/handoff-$slug.md"
@@ -396,11 +407,53 @@ cmd_mark_clear() {
   info "re-armed: ${hits[*]}"
 }
 
+# --- alert ----------------------------------------------------------------
+
+cmd_alert() { # [session-id-prefix] — desktop notification, no injection
+  require_db
+  local row rc=0
+  row="$(discover_candidate "${1:-}")" || rc=$?
+  case "$rc" in
+    1) log "alert: db query failed"; return 0 ;;
+    2|3) return 0 ;;
+  esac
+
+  local IFS='|'
+  read -r sid sdir slug sctx idle_s <<< "$row"
+  local now marker
+  now="$(date +%s)"
+  marker="$STATE_DIR/alerted/$sid"
+  if [[ -f "$marker" ]]; then
+    local last; last="$(cat "$marker" 2>/dev/null || echo 0)"
+    (( now - last < ALERT_COOLDOWN )) && return 0
+  fi
+
+  command -v notify-send >/dev/null 2>&1 || { log "alert: notify-send missing"; return 0; }
+  export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}"
+  local resend handoff
+  resend=$(( sctx - SURVIVE ))
+  handoff="$(ls -t "$HANDOFF_DIR"/handoff-*.md 2>/dev/null | head -n 1 || true)"
+  [[ -z "$handoff" && -f "$sdir/.scratch/handoff-$slug.md" ]] && handoff="$sdir/.scratch/handoff-$slug.md"
+  local body
+  body="$(printf '%s: ~%s tokens, idle %s. Resuming re-sends ~%s tokens at full price. Better: /new%s' \
+    "$slug" "$(fmt_k "$sctx")" "$(fmt_age "$idle_s")" "$(fmt_k "$resend")" \
+    "$([[ -n "$handoff" ]] && printf ' — read %s first' "$handoff")")"
+  if notify-send -a kilo-guard "session-guard: stale Kilo session" "$body"; then
+    mkdir -p "$STATE_DIR/alerted"; printf '%s\n' "$now" > "$marker"
+    log "alert: notified sid=$sid slug=$slug ctx=$(fmt_k "$sctx") idle=$(fmt_age "$idle_s")"
+  else
+    # cooldown applies to failures too, so cron never hammers a dead bus
+    mkdir -p "$STATE_DIR/alerted"; printf '%s\n' "$now" > "$marker"
+    log "alert: notify-send failed sid=$sid (no notification daemon?) — retry after cooldown"
+  fi
+}
+
 # --- install / uninstall --------------------------------------------------
 
 RC_MARKER_START="# >>> kilo-guard >>>"
 RC_MARKER_END="# <<< kilo-guard <<<"
 CRON_MARKER="kilo-guard watch --once"
+CRON_MARKER_ALERT="kilo-guard alert"
 
 cmd_install() {
   [[ -f "$DB_PATH" ]] || warn "kilo.db not found at $DB_PATH — check will stay quiet until it exists"
@@ -423,8 +476,9 @@ EOF
   fi
 
   if ! command -v crontab >/dev/null 2>&1; then
-    warn "crontab not found — install the cron line by hand:"
-    info "  * * * * * $SELF watch --once >> $HOME/.cache/kilo/session-guard/cron.log 2>&1"
+    warn "crontab not found — install the cron lines by hand:"
+    info "  * * * * * $SELF watch --once >> $STATE_DIR/cron.log 2>&1"
+    info "  */5 * * * * $SELF alert >> $STATE_DIR/cron.log 2>&1"
     return 0
   fi
   if crontab -l 2>/dev/null | grep -qF "$CRON_MARKER"; then
@@ -432,6 +486,12 @@ EOF
   else
     (crontab -l 2>/dev/null || true; printf '* * * * * %s watch --once >> %s/cron.log 2>&1\n' "$SELF" "$STATE_DIR") | crontab -
     info "crontab: watch --once installed (every minute)"
+  fi
+  if crontab -l 2>/dev/null | grep -qF "$CRON_MARKER_ALERT"; then
+    info "crontab: alert already installed"
+  else
+    (crontab -l 2>/dev/null || true; printf '*/5 * * * * %s alert >> %s/cron.log 2>&1\n' "$SELF" "$STATE_DIR") | crontab -
+    info "crontab: alert installed (every 5 min, desktop notification)"
   fi
   info "verify: crontab -l | grep kilo-guard · kilo-guard status · kilo-guard check -v"
 }
@@ -445,8 +505,8 @@ cmd_uninstall() {
     info "bashrc: nothing to remove"
   fi
   if command -v crontab >/dev/null 2>&1 && crontab -l 2>/dev/null | grep -qF "$CRON_MARKER"; then
-    crontab -l 2>/dev/null | grep -vF "$CRON_MARKER" | crontab -
-    info "crontab: watch line removed"
+    crontab -l 2>/dev/null | grep -vF "$CRON_MARKER" | grep -vF "$CRON_MARKER_ALERT" | crontab -
+    info "crontab: watch + alert lines removed"
   else
     info "crontab: nothing to remove"
   fi
@@ -458,6 +518,7 @@ cmd_uninstall() {
 case "$cmd" in
   check)      cmd_check "$@" ;;
   watch)      cmd_watch "$@" ;;
+  alert)      cmd_alert "$@" ;;
   status)     cmd_status ;;
   mark-clear) cmd_mark_clear "$@" ;;
   install)    cmd_install ;;

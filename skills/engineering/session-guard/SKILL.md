@@ -35,8 +35,20 @@ That single idempotent command does everything:
    `# >>> kilo-guard >>>` markers) that runs `kilo-guard check` before
    every TUI launch — `check` exits 3 on a warning and the wrapper
    continues regardless (soft block).
-2. Adds the crontab line `* * * * * …/kilo-guard watch --once >> …/cron.log 2>&1`
-   (one pass per minute; empty passes log nothing).
+2. Adds TWO crontab lines (one pass per minute for the daemon, every
+   5 min for alerts; empty passes log nothing):
+
+   ```
+   * * * * *  …/kilo-guard watch --once >> …/cron.log 2>&1
+   */5 * * * * …/kilo-guard alert      >> …/cron.log 2>&1
+   ```
+
+   `alert` is the coverage for sessions used in the VS Code extension
+   (the bashrc wrapper only guards terminal `kilo` launches): same
+   candidate logic, but it sends a desktop notification instead of
+   injecting, with a per-session cooldown (`alert_cooldown_seconds`,
+   default 1800 — applies to failures too, so a machine without a
+   notification daemon is not hammered). It never injects anything.
 
 If `crontab` is missing, the command prints the line to add by hand.
 Verify afterwards with `crontab -l | grep kilo-guard` and
@@ -63,6 +75,7 @@ Measured anchors: 130k session + 5 min pause → 131k uncached re-send;
 kilo-guard check [-v] [session-id-prefix]  # default: latest top-level session in $PWD
 kilo-guard watch [--once] [--dry-run] [--session <id-prefix>]
                                            # --session forces a target (testing/ops)
+kilo-guard alert [session-id-prefix]       # desktop-notify instead of injecting
 kilo-guard status                          # watch.log tail + armed markers
 kilo-guard mark-clear <session-id-prefix>  # re-arm nudging for a session
 ```
@@ -88,6 +101,7 @@ File `~/.config/kilo/session-guard.jsonc` (flat, single-line keys) or env
   "surviving_prefix": 19300,       // tokens that survive full expiry
   "handoff_dir": "/tmp/kilo",      // where existing handoffs live (read; extend if writable)
   "state_dir": "~/.cache/kilo/session-guard",  // markers + watch.log + nudge logs
+  "alert_cooldown_seconds": 1800,  // min gap between alerts for the same session
   "ignore_subagents": true,        // nudge top-level sessions only (parent_id IS NULL)
   "require_no_tui": false,         // true = skip nudging while any kilo process runs
   "run_agent": "code",             // --agent for the injected run; "none" = kilo default
