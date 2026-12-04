@@ -1,6 +1,6 @@
 ---
 name: session-guard
-description: "Resume-guard and idle-handoff daemon for Kilo sessions: warns before reopening an expensive idle session (provider cache expired → full-price re-send) and auto-nudges forgotten hot sessions to write their handoff. Covers install, config knobs, the kilo.db SQL, and the measured cache-TTL table."
+description: "Install, configure, and operate session-guard: a resume-guard and idle-handoff daemon for Kilo sessions. Warns before reopening an expensive idle session (provider cache expired → full-price re-send) and auto-nudges forgotten hot sessions to write their handoff. Covers install, config knobs, the kilo.db SQL, and the measured cache-TTL table."
 disable-model-invocation: true
 ---
 
@@ -21,6 +21,30 @@ Runner-style script: `scripts/kilo-guard` next to this file. Same config
 conventions as implement-spec's `scripts/spec` (flat JSONC keys, `//`
 comments, `~` expanded).
 
+## Install (agent-runnable)
+
+When the user invokes this skill, perform the wiring by running:
+
+```bash
+bash <this-skill-dir>/scripts/kilo-guard install
+```
+
+That single idempotent command does everything:
+
+1. Appends a `kilo()` wrapper to `~/.bashrc` (between
+   `# >>> kilo-guard >>>` markers) that runs `kilo-guard check` before
+   every TUI launch — `check` exits 3 on a warning and the wrapper
+   continues regardless (soft block).
+2. Adds the crontab line `* * * * * …/kilo-guard watch --once >> …/cron.log 2>&1`
+   (one pass per minute; empty passes log nothing).
+
+If `crontab` is missing, the command prints the line to add by hand.
+Verify afterwards with `crontab -l | grep kilo-guard` and
+`kilo-guard check -v`; `kilo-guard uninstall` removes both wirings. Cron
+PATH lacks miniconda — the script resolves `sqlite3`/`python3`/`kilo`
+from absolute locations internally, so no PATH setup is needed. Or run
+the daemon as a plain loop in tmux: `kilo-guard watch`.
+
 ## The measured TTL table (Dec 2026, 20 controlled probes)
 
 | idle gap        | prefix-cache state                                             |
@@ -32,35 +56,6 @@ comments, `~` expanded).
 Measured anchors: 130k session + 5 min pause → 131k uncached re-send;
 24k session + 10 min → 4.7k re-send. Consequence: any pause ≥ 2 min in a
 >50k session → handoff + `/new` (~15-50k) instead of resuming 200-300k.
-
-## Install
-
-The script directory in a fresh clone: `skills/engineering/session-guard/`.
-
-1. **Resume guard** — a shell function in `~/.bashrc` (function, so args
-   pass through; `command kilo` avoids recursion):
-
-   ```bash
-   kilo() {
-     /home/matteopiras/matt-skills/skills/engineering/session-guard/scripts/kilo-guard check || true
-     command kilo "$@"
-   }
-   ```
-
-   `check` exits 3 on a warning and 0 otherwise; `|| true` keeps the TUI
-   launching (soft block). For a hard block, replace `|| true` with
-   `[[ $? -ne 3 ]]` — but the warning is usually the point.
-
-2. **Watch daemon** — user crontab (`crontab -e`), one pass per minute:
-
-   ```
-   * * * * * /home/matteopiras/matt-skills/skills/engineering/session-guard/scripts/kilo-guard watch --once >> $HOME/.cache/kilo/session-guard/cron.log 2>&1
-   ```
-
-   Or run it as a plain loop in tmux: `kilo-guard watch` (sleeps
-   `watch_interval_seconds` between passes). Cron PATH lacks miniconda —
-   the script resolves `sqlite3`/`python3`/`kilo` from absolute locations
-   internally, so no PATH setup is needed.
 
 ## Commands
 

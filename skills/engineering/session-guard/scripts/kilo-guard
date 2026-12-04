@@ -10,6 +10,8 @@
 #                                    handoff now. One nudge per session.
 #   status                           last watch events + armed markers
 #   mark-clear <session-id-prefix>   re-arm nudging for a session
+#   install                          wire the bashrc wrapper + crontab line
+#   uninstall                        remove both
 #
 # Config: ~/.config/kilo/session-guard.jsonc (flat single-line keys, //
 # comments ok) or KILO_GUARD_<UPPER_KEY> env vars. See SKILL.md.
@@ -26,6 +28,7 @@
 
 set -euo pipefail
 
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 die()  { printf 'kilo-guard: %s\n' "$1" >&2; exit "${2:-1}"; }
 warn() { printf 'kilo-guard: %s\n' "$1" >&2; }
 info() { printf '%s\n' "$1"; }
@@ -40,6 +43,8 @@ commands:
   watch [--once] [--dry-run]      nudge the hottest idle session to hand off
   status                          watch log tail + armed markers
   mark-clear <session-id-prefix>  re-arm nudging for a session
+  install                         wire bashrc wrapper + crontab line
+  uninstall                       remove both
 
 config: ~/.config/kilo/session-guard.jsonc or KILO_GUARD_* env vars
 docs:   SKILL.md next to this script
@@ -391,6 +396,63 @@ cmd_mark_clear() {
   info "re-armed: ${hits[*]}"
 }
 
+# --- install / uninstall --------------------------------------------------
+
+RC_MARKER_START="# >>> kilo-guard >>>"
+RC_MARKER_END="# <<< kilo-guard <<<"
+CRON_MARKER="kilo-guard watch --once"
+
+cmd_install() {
+  [[ -f "$DB_PATH" ]] || warn "kilo.db not found at $DB_PATH — check will stay quiet until it exists"
+  [[ -x "$KILO_BIN" ]] || warn "kilo binary unresolved — watch cannot nudge until kilo_bin is set"
+
+  local rc="$HOME/.bashrc"
+  if [[ -f "$rc" ]] && grep -qF "$RC_MARKER_START" "$rc"; then
+    info "bashrc: kilo() wrapper already present"
+  else
+    cat >> "$rc" <<EOF
+$RC_MARKER_START
+# session-guard: warn before reopening an expensive idle session
+kilo() {
+  "$SELF" check || true
+  command kilo "\$@"
+}
+$RC_MARKER_END
+EOF
+    info "bashrc: added kilo() wrapper — runs in new shells (source ~/.bashrc to use now)"
+  fi
+
+  if ! command -v crontab >/dev/null 2>&1; then
+    warn "crontab not found — install the cron line by hand:"
+    info "  * * * * * $SELF watch --once >> $HOME/.cache/kilo/session-guard/cron.log 2>&1"
+    return 0
+  fi
+  if crontab -l 2>/dev/null | grep -qF "$CRON_MARKER"; then
+    info "crontab: watch --once already installed"
+  else
+    (crontab -l 2>/dev/null || true; printf '* * * * * %s watch --once >> %s/cron.log 2>&1\n' "$SELF" "$STATE_DIR") | crontab -
+    info "crontab: watch --once installed (every minute)"
+  fi
+  info "verify: crontab -l | grep kilo-guard · kilo-guard status · kilo-guard check -v"
+}
+
+cmd_uninstall() {
+  local rc="$HOME/.bashrc"
+  if [[ -f "$rc" ]] && grep -qF "$RC_MARKER_START" "$rc"; then
+    sed -i "/^$RC_MARKER_START\$/,/^$RC_MARKER_END\$/d" "$rc"
+    info "bashrc: kilo() wrapper removed"
+  else
+    info "bashrc: nothing to remove"
+  fi
+  if command -v crontab >/dev/null 2>&1 && crontab -l 2>/dev/null | grep -qF "$CRON_MARKER"; then
+    crontab -l 2>/dev/null | grep -vF "$CRON_MARKER" | crontab -
+    info "crontab: watch line removed"
+  else
+    info "crontab: nothing to remove"
+  fi
+  info "state kept in $STATE_DIR (markers, logs) — remove by hand if unwanted"
+}
+
 # --- dispatch -------------------------------------------------------------
 
 case "$cmd" in
@@ -398,6 +460,8 @@ case "$cmd" in
   watch)      cmd_watch "$@" ;;
   status)     cmd_status ;;
   mark-clear) cmd_mark_clear "$@" ;;
+  install)    cmd_install ;;
+  uninstall)  cmd_uninstall ;;
   -h|--help|help) usage ;;
   *) usage ;;
 esac
