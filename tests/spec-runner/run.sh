@@ -245,6 +245,157 @@ spec status "../x"
 check "path-like slug is refused" 'code_is 1 && err_has "invalid feature slug"'
 
 # ==========================================================================
+# spec run: the orchestrator-free driver, with tests/spec-runner/fake-agent
+# standing in for the implementer and merger agents.
+
+AGENT="$HERE/fake-agent"
+run_config() { # run_config SLUG PARALLEL [EXTRA-JSON-LINES]
+  mkdir -p ".scratch/$1"
+  {
+    printf '{\n  "max_parallel": %s,\n  "poll_seconds": 0.2,\n  "max_wall_seconds": 5,\n' "$2"
+    printf '  "spawn_command": "%s implement {id} {worktree} {report}",\n' "$AGENT"
+    printf '%s\n' "${3:-}"
+    printf '  "max_report_lines": 30\n}\n'
+  } > ".scratch/$1/spec-runner.jsonc"
+}
+plan() { export FAKE_AGENT_PLAN="$WORK/plan-$case_name"; printf '%s\n' "$@" > "$FAKE_AGENT_PLAN"; }
+max_concurrency() { awk '$1 == "start" { c++; if (c > m) m = c } $1 == "end" { c-- } END { print m + 0 }' "$FAKE_AGENT_LOG"; }
+events() { cat .scratch/"$1"/runs/*/events.log; }
+before() { # before SLUG A B: first event matching A comes before first matching B
+  local a b
+  a="$(events "$1" | grep -n -m1 -- "$2" | cut -d: -f1)"; b="$(events "$1" | grep -n -m1 -- "$3" | cut -d: -f1)"
+  [[ -n "$a" && -n "$b" ]] && (( a < b ))
+}
+int_clean() { [[ -z "$(git -C ".spec-worktrees/$1/_integration" status --porcelain 2>/dev/null)" ]] && ! [[ -f "$(git -C ".spec-worktrees/$1/_integration" rev-parse --git-dir)/MERGE_HEAD" ]]; }
+
+case_name="run-diamond"
+new_repo run1
+ticket feat 01-a "None"
+ticket feat 02-b "01"
+ticket feat 03-c "01"
+ticket feat 04-d "02, 03"
+ticket feat 05-e "None"
+ticket feat 06-f "None"
+run_config feat 2
+plan
+export FAKE_AGENT_LOG="$WORK/agent-$case_name.log"; : > "$FAKE_AGENT_LOG"
+spec run feat
+check "run lands the whole graph and exits 0" 'code_is 0 && out_has "every ticket is resolved"'
+check "every ticket resolved on disk" '[[ $(grep -l "Status:\*\* resolved" .scratch/feat/issues/*.md | wc -l | tr -d " ") == 6 ]]'
+check "integration branch has every ticket's file" '(for i in 01 02 03 04 05 06; do git cat-file -e integration/feat:t-$i.txt || exit 1; done)'
+check "blockers land before their dependants start" 'before feat "resolved 01-a" "started 02-b" && before feat "resolved 01-a" "started 03-c" && before feat "resolved 02-b" "started 04-d" && before feat "resolved 03-c" "started 04-d"'
+check "never more than max_parallel at once, and it does run in parallel" '[[ "$(max_concurrency)" == 2 ]]'
+check "run logs each implementer" '[[ -f "$(ls -d .scratch/feat/runs/*/ | head -n1)01-a.log" ]]'
+check "run lock released" '[[ ! -d .scratch/feat/runs/.lock ]]'
+
+case_name="run-parallel-flag"
+new_repo run2
+for i in 1 2 3 4; do ticket feat "0$i-x$i" "None"; done
+run_config feat 1
+plan
+export FAKE_AGENT_LOG="$WORK/agent-$case_name.log"; : > "$FAKE_AGENT_LOG"
+spec run feat --parallel 4
+check "--parallel overrides max_parallel" 'code_is 0 && [[ "$(max_concurrency)" == 4 ]]'
+spec run feat --parallel 0
+check "--parallel 0 is refused" 'code_is 1 && err_has "positive whole number"'
+
+case_name="run-parks-and-continues"
+new_repo run3
+ticket feat 01-a "None"
+ticket feat 02-b "01"
+ticket feat 03-c "None"
+ticket feat 04-d "None"
+ticket feat 05-e "None"
+ticket feat 06-f "None"
+ticket feat 07-g "Base setup"
+ticket feat 08-h "None" needs-info
+run_config feat 3
+plan "01 bigturns" "04 fail" "05 slow" "06 noreport"
+FAKE_AGENT_LOG="" spec run feat
+check "run exits 4 when tickets need a human" 'code_is 4 && out_has "needs a human"'
+check "over-budget report parks the ticket with the reason" 'out_has "01-a  report rejected: Turns: 99"'
+check "its dependant is reported as never reached" 'out_has "02-b  never reached"'
+check "failed implementer parked with its exit code" 'out_has "04-d  implementer exited 7"'
+check "timed-out implementer parked" 'out_has "05-e  implementer hit max_wall_seconds=5"'
+check "missing report parked" 'out_has "06-f  report rejected: missing report"'
+check "invalid edge and triage status explained" 'out_has "07-g  invalid edge" && out_has "08-h  status '"'"'needs-info'"'"'"'
+check "independent work still lands" '[[ "$(status_line .scratch/feat/issues/03-c.md)" == resolved ]] && git cat-file -e integration/feat:t-03.txt'
+check "parked tickets stay claimed, unmerged" '[[ "$(status_line .scratch/feat/issues/01-a.md)" == claimed ]] && ! git cat-file -e integration/feat:t-01.txt 2>/dev/null'
+
+case_name="run-reset-and-resume"
+spec reset feat 01
+check "reset puts the ticket back to ready, branch and worktree gone" 'code_is 0 && [[ "$(status_line .scratch/feat/issues/01-a.md)" == ready-for-agent ]] && ! git show-ref --verify --quiet refs/heads/ticket/feat/01 && [[ ! -d .spec-worktrees/feat/01-a ]]'
+spec reset feat 03
+check "reset refuses a resolved ticket" 'code_is 1 && err_has "only a claimed ticket"'
+# 06 committed but wrote no report: write it by hand, as a human would, and let run resume it
+printf 'Ticket: 06\nFiles: t-06.txt\nTests: ok\nTurns: 3\nDeviations: None\n' > .scratch/feat/reports/06-f-report.md
+for i in 04 05; do spec reset feat "$i"; done
+plan
+FAKE_AGENT_LOG="" spec run feat
+check "rerun resumes a claimed ticket that has a report" 'events feat | grep -q "resume 06-f" && [[ "$(status_line .scratch/feat/issues/06-f.md)" == resolved ]]'
+check "rerun lands the reset tickets and their dependants" '[[ "$(status_line .scratch/feat/issues/01-a.md)" == resolved && "$(status_line .scratch/feat/issues/02-b.md)" == resolved && "$(status_line .scratch/feat/issues/05-e.md)" == resolved ]]'
+check "only the human-only tickets remain" 'code_is 4 && out_has "07-g" && out_has "08-h" && ! out_has "01-a  " && ! out_has "06-f  "'
+
+case_name="run-conflict-no-merger"
+new_repo run4
+ticket feat 01-a "None"
+ticket feat 02-b "None"
+run_config feat 2
+plan "01 conflict" "02 conflict"
+FAKE_AGENT_LOG="" spec run feat
+check "a conflict without merge_command parks one ticket" 'code_is 4 && out_has "merge conflict with the integration branch"'
+check "the integration worktree is left clean (merge aborted)" 'int_clean feat'
+check "the other conflicting ticket landed" '[[ $(grep -l "Status:\*\* resolved" .scratch/feat/issues/*.md | wc -l | tr -d " ") == 1 ]]'
+
+case_name="run-conflict-merger"
+new_repo run5
+ticket feat 01-a "None"
+ticket feat 02-b "None"
+ticket feat 03-c "01, 02"
+run_config feat 2 '  "merge_command": "'"$AGENT"' merge {integration}",'
+plan "01 conflict" "02 conflict"
+FAKE_AGENT_LOG="" spec run feat
+check "merge_command resolves the conflict and the run finishes" 'code_is 0 && events feat | grep -q "running merge_command"'
+check "resolution is on the integration branch and the dependant landed" '[[ "$(git show integration/feat:shared.txt)" == merged ]] && git cat-file -e integration/feat:t-03.txt'
+
+case_name="run-merger-fails"
+new_repo run6
+ticket feat 01-a "None"
+ticket feat 02-b "None"
+run_config feat 2 '  "merge_command": "'"$AGENT"' merge {integration}",'
+plan "01 conflict" "02 conflict"
+FAKE_AGENT_MERGE_FAIL=1 FAKE_AGENT_LOG="" spec run feat
+check "a failing merge_command parks the ticket, merge aborted" 'code_is 4 && out_has "merge_command failed" && int_clean feat'
+
+case_name="run-guards"
+new_repo run7
+ticket feat 01-a "None"
+spec run feat
+check "run without spawn_command explains what to set" 'code_is 1 && err_has "spec run needs spawn_command"'
+run_config feat 1
+mkdir -p .scratch/feat/runs/.lock
+sleep 30 & sleeper=$!
+printf '%s\n' "$sleeper" > .scratch/feat/runs/.lock/pid
+spec run feat
+check "a second concurrent run is refused" 'code_is 1 && err_has "another spec run is active"'
+kill "$sleeper" 2>/dev/null; wait "$sleeper" 2>/dev/null
+spec run feat
+check "a stale lock (dead pid) is taken over" 'code_is 0'
+
+case_name="run-interrupt"
+new_repo run8
+ticket feat 01-a "None"
+run_config feat 1
+plan "01 slow"
+FAKE_AGENT_LOG="" "$RUNNER_BASH" "$SPEC" run feat > "$WORK/int.out" 2>&1 & runner=$!
+for _ in $(seq 1 50); do grep -q "started 01-a" "$WORK/int.out" 2>/dev/null && break; sleep 0.1; done
+sleep 0.5; kill -TERM "$runner"; wait "$runner"; CODE=$?; OUT="$(cat "$WORK/int.out")"; ERR=""
+sleep 1
+check "TERM stops the run with 130 and says how to resume" 'code_is 130 && out_has "interrupted"'
+check "no implementer survives the interrupt" '! pgrep -f "fake-agent implement 01" >/dev/null'
+check "the ticket stays claimed, lock released" '[[ "$(status_line .scratch/feat/issues/01-a.md)" == claimed && ! -d .scratch/feat/runs/.lock ]]'
+
+# ==========================================================================
 # GitHub tracker, against the fake gh
 export PATH="$HERE/fake-gh:$PATH"
 
@@ -317,6 +468,26 @@ spec init feat --github-parent 99
 check "re-init with a different spec issue is refused" 'code_is 1 && err_has "already names github_parent 20"'
 spec claim feat abc
 check "non-numeric GitHub id is refused" 'code_is 1 && err_has "issue numbers"'
+
+case_name="github-run"
+new_repo gh3
+gh_state gh3 '[
+ {"number":30,"title":"Spec","body":"","state":"OPEN","labels":[],"sub_issues":[31,32,33]},
+ {"number":31,"title":"A","body":"","state":"OPEN","labels":["ready-for-agent"]},
+ {"number":32,"title":"B","body":"","state":"OPEN","labels":["ready-for-agent"],"blocked_by":[31]},
+ {"number":33,"title":"C","body":"Blocked by: #32","state":"OPEN","labels":["ready-for-agent"]}
+]'
+spec init feat --github-parent 30
+cat > .scratch/spec-runner.jsonc <<EOF
+{
+  "poll_seconds": 0.2,
+  "spawn_command": "$AGENT implement {id} {worktree} {report}"
+}
+EOF
+unset FAKE_AGENT_PLAN; FAKE_AGENT_LOG="" spec run feat
+check "run drives a GitHub chain to the end" 'code_is 0 && [[ "$(labels_of 31),$(labels_of 32),$(labels_of 33)" == "resolved,resolved,resolved" ]]'
+check "each GitHub ticket got its report comment" '(for n in 31 32 33; do [[ -f "$FAKE_GH_STATE/comments/$n.md" ]] || exit 1; done)'
+check "issues stay open for the PR to close" '[[ "$(jq -r "[.[] | select(.number > 30) | .state] | unique | join(\",\")" "$FAKE_GH_STATE/issues.json")" == OPEN ]]'
 
 # ==========================================================================
 printf '\n%d passed, %d failed (runner bash: %s)\n' "$pass" "$fail" "$("$RUNNER_BASH" -c 'echo $BASH_VERSION')"

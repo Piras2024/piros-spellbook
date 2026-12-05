@@ -59,7 +59,7 @@ This was a real problem on GitHub: the tracker's blocked-by count only drops whe
 
 **Does this replace Sandcastle or an AFK script?**
 
-No. People ask because the skills now reach into implementation: "is Sandcastle still relevant? Your skills now seem to be able to handle implementation as well." `implement-spec` puts an agent in charge of orchestration inside one harness session, which needs no infrastructure and lets you watch and steer. For work that is truly [AFK](https://www.aihero.dev/ai-coding-dictionary/afk), a deterministic loop ([Sandcastle](https://github.com/mattpocock/sandcastle), a shell script, a CI job) is faster, cheaper, and more reliable, because no agent makes the orchestration decisions.
+Partly. People ask because the skills now reach into implementation: "is Sandcastle still relevant? Your skills now seem to be able to handle implementation as well." By default `implement-spec` puts an agent in charge of orchestration inside one harness session, which needs no infrastructure and lets you watch and steer. For work that is truly [AFK](https://www.aihero.dev/ai-coding-dictionary/afk), a deterministic loop is faster, cheaper, and more reliable, because no agent makes the orchestration decisions. The runner ships one: with a `spawn_command` configured (a headless agent CLI), `spec run` claims, spawns, and integrates the whole graph on its own, up to N tickets at once. It calls an agent only at the leaves (implement a ticket, resolve a conflict) and **parks** anything that needs judgment, such as a rejected report or a failed implementer, while the rest of the graph keeps landing. You come back to an integration branch and a short list of what needs you. Sandcastle still earns its place when you want sandboxed infrastructure around those agents.
 
 **A ticket's key test was skipped inside its worktree, and it reported green.**
 
@@ -72,6 +72,7 @@ A worktree holds only what git tracks. Tests that read gitignored fixtures, loca
 - Every ticket's trace shows `tdd` running, with a failing test before the code.
 - Merges into the integration branch go through cleanly; a conflict is an exception that a merger subagent resolves, not the norm.
 - `spec status` at any point matches what you see on the tracker.
+- An unattended `spec run` ends either with exit 0, or with a short list where each unresolved ticket has a concrete reason next to it.
 - The run ends on one branch with every ticket resolved, and a PR only if your tracker wanted one.
 
 ## Where it fits

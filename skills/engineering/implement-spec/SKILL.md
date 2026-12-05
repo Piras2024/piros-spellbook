@@ -21,6 +21,17 @@ The runner drives two trackers with the same commands:
 On any other tracker (GitLab, Linear, …) the runner does not apply: work the
 same steps by hand through the tracker doc, keeping the contract's statuses.
 
+## Unattended runs: `spec run`
+
+When `spawn_command` is configured and the user wants the run to go on
+without an orchestrating agent (overnight, AFK, or simply cheaper),
+`spec run <slug> [--parallel N]` does all of step 3 deterministically: it
+claims, spawns, integrates, recomputes the frontier, and parks anything that
+needs judgment instead of deciding it. Exit 0 means every ticket landed: go
+straight to step 4. Exit 4 means some tickets need a human: show the user its
+list, and after the fixes, `spec reset` the parked tickets and rerun. See
+CONTRACT.md, "`spec run`".
+
 ## Ground rules
 
 - Never track run state in the conversation. The tracker, the worktrees, and

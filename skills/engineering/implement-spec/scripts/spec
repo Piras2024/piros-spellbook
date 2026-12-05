@@ -11,7 +11,8 @@
 # worktree_dir, .scratch/<slug>/, and (GitHub) the run's labels and comments.
 # It never touches the user's current checkout.
 #
-# Exit codes: 0 ok, 1 usage or state error, 2 merge conflict, 3 report rejected.
+# Exit codes: 0 ok, 1 usage or state error, 2 merge conflict, 3 report rejected,
+# 4 `run` finished with tickets that need a human, 124 `spawn` hit its time cap.
 # Portable: bash 3.2+ (the macOS default), BSD or GNU userland, any POSIX awk.
 
 set -euo pipefail
@@ -40,6 +41,10 @@ commands:
   pr-body <slug>                   markdown PR body for the integration branch
   prune <slug>                     remove worktrees of resolved tickets
   spawn <slug> <id>                run spawn_command under a wall-clock cap
+  run <slug> [--parallel N]        drive the whole graph without an orchestrator:
+                                   claim, spawn, integrate, park what needs a human
+  reset <slug> <id>                put a claimed ticket back to ready-for-agent,
+                                   deleting its branch, worktree and report
 
 <id> is the ticket number: NN (or the file name NN-name) for local tickets,
 the issue number for GitHub tickets.
@@ -454,11 +459,32 @@ run_capped() { # run_capped SECONDS CMD...: exit 124 when the cap is hit
     my $pid = fork; die "fork: $!" unless defined $pid;
     if ($pid == 0) { setpgrp(0, 0); exec @ARGV or die "exec: $!"; }
     $SIG{ALRM} = sub { kill "TERM", -$pid; sleep 2; kill "KILL", -$pid; exit 124; };
+    $SIG{TERM} = $SIG{INT} = sub { kill "TERM", -$pid; exit 143; };
     alarm $secs;
     waitpid($pid, 0);
     exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
   ' "$secs" "$@"
 }
+
+run_capped_in() { # run_capped_in DIR SECONDS SHELL-CMD: like run_capped, without replacing this shell
+  ( cd "$1" && run_capped "$2" bash -c "$3" )
+}
+
+fill_template() { # fill_template TEMPLATE KEY -> template with the ticket's placeholders filled
+  local r="$1" key="$2" tref="$ISSUES/$2.md"
+  [[ "$TRACKER" == github ]] && tref="#$key"
+  r="${r//\{ticket\}/$tref}"
+  r="${r//\{id\}/$(num_of "$key")}"
+  r="${r//\{worktree\}/$(wt_for "$key")}"
+  r="${r//\{report\}/$(report_for "$key")}"
+  r="${r//\{branch\}/$(branch_for "$key")}"
+  r="${r//\{integration\}/$INT_WT}"
+  r="${r//\{turns\}/$MAX_TURNS}"
+  r="${r//\{wall\}/$MAX_WALL}"
+  printf '%s' "$r"
+}
+
+forget() { rm -f "$TMPC"/view.* "$TMPC"/keys*; } # drop cached GitHub reads
 
 # --- commands -------------------------------------------------------------
 
@@ -637,17 +663,171 @@ EOF
     [[ -n "$SPAWN_CMD" ]] || die "set spawn_command in $REPO_CONFIG (or spawn the subagent with your agent tooling)"
     key="$(key_for "$1")"
     [[ "$(status_of "$key")" == "$CLAIMED" ]] || die "claim the ticket first: spec claim $slug $1"
-    tref="$ISSUES/$key.md"; [[ "$TRACKER" == github ]] && tref="#$key"
-    rcmd="$SPAWN_CMD"
-    rcmd="${rcmd//\{ticket\}/$tref}"
-    rcmd="${rcmd//\{id\}/$(num_of "$key")}"
-    rcmd="${rcmd//\{worktree\}/$(wt_for "$key")}"
-    rcmd="${rcmd//\{report\}/$(report_for "$key")}"
-    rcmd="${rcmd//\{branch\}/$(branch_for "$key")}"
-    rcmd="${rcmd//\{turns\}/$MAX_TURNS}"
-    rcmd="${rcmd//\{wall\}/$MAX_WALL}"
+    rcmd="$(fill_template "$SPAWN_CMD" "$key")"
     trap - EXIT; rm -rf "$TMPC"
     run_capped "$MAX_WALL" bash -c "$rcmd"
+    ;;
+
+  reset)
+    [[ $# -ge 1 ]] || usage
+    key="$(key_for "$1")"
+    st="$(status_of "$key")"
+    [[ "$st" == "$CLAIMED" ]] || die "only a claimed ticket can be reset; $key is '$st'"
+    wt="$(wt_for "$key")"; branch="$(branch_for "$key")"
+    if [[ -d "$wt" ]]; then git worktree remove --force "$wt" >/dev/null 2>&1 || die "could not remove worktree $wt"; fi
+    git worktree prune
+    if git show-ref --verify --quiet "refs/heads/$branch"; then git branch -D "$branch" >/dev/null; fi
+    rm -f "$REPORTS/$key-report.md"
+    [[ "$TRACKER" == local ]] && rm -f "$ISSUES/$key-report.md"
+    set_status "$key" "$CLAIMED" "$READY"
+    info "reset: $key is $READY again (branch $branch, its worktree and report deleted)"
+    ;;
+
+  run)
+    par="$(cfg max_parallel 2)"
+    if [[ $# -ge 1 ]]; then
+      [[ "$1" == "--parallel" && $# -ge 2 ]] || usage
+      par="$2"
+    fi
+    [[ "$par" =~ ^[1-9][0-9]*$ ]] || die "--parallel / max_parallel must be a positive whole number, got '$par'"
+    [[ -n "$SPAWN_CMD" ]] || die "spec run needs spawn_command in $REPO_CONFIG (see CONTRACT.md, Config)"
+    POLL="$(cfg poll_seconds 2)"
+    [[ "$POLL" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "config: poll_seconds must be a number, got '$POLL'"
+    MERGE_CMD="$(cfg merge_command "")"
+
+    mkdir -p "$FEAT_DIR/runs"
+    LOCK="$FEAT_DIR/runs/.lock"
+    if ! mkdir "$LOCK" 2>/dev/null; then
+      other="$(cat "$LOCK/pid" 2>/dev/null || true)"
+      if [[ -n "$other" ]] && kill -0 "$other" 2>/dev/null; then
+        die "another spec run is active for '$slug' (pid $other)"
+      fi
+      rm -rf "$LOCK"; mkdir "$LOCK"
+    fi
+    printf '%s\n' "$$" > "$LOCK/pid"
+    RUN_DIR="$FEAT_DIR/runs/$(date +%Y%m%d-%H%M%S)-$$"
+    mkdir -p "$RUN_DIR"
+    EVENTS="$RUN_DIR/events.log"
+
+    running=""      # "key:pid key:pid ..."
+    parked=""       # lines "key<TAB>reason"
+    resolved_n=0
+
+    stop_children() {
+      local e
+      for e in $running; do kill -TERM "${e##*:}" 2>/dev/null || true; done
+    }
+    trap 'stop_children; rm -rf "$TMPC" "$LOCK"' EXIT
+    trap 'ev "interrupted: implementers stopped; their tickets stay claimed (rerun spec run, or spec reset)"; exit 130' INT TERM
+
+    ev() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$EVENTS"; }
+    park() { parked="$parked$1"$'\t'"$2"$'\n'; ev "parked $1: $2"; }
+    sub() { "$BASH" "$SELF" "$@"; } # fresh runner process: no stale cache
+
+    abort_merge() {
+      git -C "$INT_WT" merge --abort >/dev/null 2>&1 || git -C "$INT_WT" reset -q --hard HEAD >/dev/null 2>&1 || true
+    }
+
+    land() { # land KEY: integrate, resolving a conflict through merge_command if set
+      local key="$1" out c
+      if out="$(sub integrate "$slug" "$key" 2>&1)"; then c=0; else c=$?; fi
+      printf '%s\n' "$out" >> "$RUN_DIR/$key.integrate.log"
+      if (( c == 2 )) && [[ -n "$MERGE_CMD" ]]; then
+        ev "conflict $key: running merge_command"
+        if run_capped_in "$INT_WT" "$MAX_WALL" "$(fill_template "$MERGE_CMD" "$key")" >> "$RUN_DIR/$key.merge.log" 2>&1; then
+          if out="$(sub integrate "$slug" "$key" 2>&1)"; then c=0; else c=$?; fi
+          printf '%s\n' "$out" >> "$RUN_DIR/$key.integrate.log"
+          (( c == 0 )) || { abort_merge; park "$key" "merge_command ran but integrate still failed (exit $c)"; return; }
+        else
+          abort_merge; park "$key" "merge conflict; merge_command failed (log: $RUN_DIR/$key.merge.log)"; return
+        fi
+      fi
+      case "$c" in
+        0) resolved_n=$((resolved_n + 1)); ev "resolved $key" ;;
+        2) abort_merge; park "$key" "merge conflict with the integration branch (set merge_command, or resolve by hand)" ;;
+        3) park "$key" "report rejected: $(printf '%s' "$out" | tail -n 1 | sed 's/^spec: //')" ;;
+        *) park "$key" "integrate failed (exit $c): $(printf '%s' "$out" | tail -n 1 | sed 's/^spec: //')" ;;
+      esac
+    }
+
+    ev "run $slug: tracker $TRACKER, up to $par in parallel, logs in $RUN_DIR"
+
+    # Resume: tickets claimed before this run have no implementer running.
+    forget
+    while IFS= read -r k; do
+      [[ -n "$k" ]] || continue
+      [[ "$(status_of "$k")" == "$CLAIMED" ]] || continue
+      if [[ -f "$(report_for "$k")" ]]; then
+        ev "resume $k: claimed earlier with a report, integrating"; land "$k"
+      else
+        park "$k" "claimed before this run, no report (spec reset $slug $k to retry it)"
+      fi
+    done <<< "$(keys)"
+
+    changed=1
+    while :; do
+      still=""
+      for e in $running; do
+        k="${e%%:*}"; pid="${e##*:}"
+        if kill -0 "$pid" 2>/dev/null; then still="$still $e"; continue; fi
+        if wait "$pid"; then c=0; else c=$?; fi
+        changed=1
+        if (( c == 0 )); then
+          ev "finished $k"; land "$k"
+        elif (( c == 124 )); then
+          park "$k" "implementer hit max_wall_seconds=$MAX_WALL (log: $RUN_DIR/$k.log)"
+        else
+          park "$k" "implementer exited $c (log: $RUN_DIR/$k.log)"
+        fi
+      done
+      running="$still"
+
+      if (( changed )); then
+        changed=0
+        n_running=$(printf '%s\n' $running | grep -c . || true)
+        if (( n_running < par )); then
+          frontier="$(sub frontier "$slug" 2>>"$RUN_DIR/warnings.log" || true)"
+          while IFS= read -r k; do
+            [[ -n "$k" ]] || continue
+            (( n_running < par )) || break
+            if ! out="$(sub claim "$slug" "$k" 2>&1)"; then park "$k" "claim failed: $(printf '%s' "$out" | tail -n 1)"; continue; fi
+            "$BASH" "$SELF" spawn "$slug" "$k" > "$RUN_DIR/$k.log" 2>&1 &
+            running="$running $k:$!"
+            n_running=$((n_running + 1))
+            ev "started $k"
+          done <<< "$frontier"
+        fi
+      fi
+
+      [[ -n "${running// /}" ]] || break
+      sleep "$POLL"
+    done
+
+    forget
+    not_done=0; summary=""
+    while IFS= read -r k; do
+      [[ -n "$k" ]] || continue
+      st="$(status_of "$k")"
+      [[ "$st" == "$RESOLVED" ]] && continue
+      not_done=$((not_done + 1))
+      reason="$(printf '%s' "$parked" | awk -F '\t' -v k="$k" '$1 == k { r = $2 } END { print r }')"
+      if [[ -z "$reason" ]]; then
+        case "$st" in
+          "$READY") reason="never reached: a blocker did not land" ;;
+          *) reason="status '$st': needs triage before an agent can take it" ;;
+        esac
+        [[ -s "$RUN_DIR/warnings.log" ]] && grep -q "$k" "$RUN_DIR/warnings.log" && reason="invalid edge: $(grep -m1 "$k" "$RUN_DIR/warnings.log" | sed 's/^spec: //')"
+      fi
+      summary="$summary  $k  $reason"$'\n'
+    done <<< "$(keys)"
+
+    ev "done: $resolved_n resolved in this run, $not_done not resolved"
+    if (( not_done > 0 )); then
+      info "needs a human:"; printf '%s' "$summary"
+      info "fix those, spec reset $slug <id> where a ticket is parked, then rerun: spec run $slug"
+      exit 4
+    fi
+    info "every ticket is resolved on $INT_BRANCH. Next: review the branch, then spec pr-body $slug"
     ;;
 
   *)
