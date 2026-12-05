@@ -15,7 +15,22 @@ With the [skills CLI](https://github.com/vercel-labs/skills):
 npx skills add Piras2024/piros-spellbook
 ```
 
-Pick the skills you want; they land in `~/.agents/skills/` and are picked up by Kilo (and other agents) on the next session. For upstream's plugin installs (Claude Code, Codex, Copilot, Gemini CLI), see [mattpocock/skills](https://github.com/mattpocock/skills#installation-30-second-setup).
+Pick the skills you want; they land in `~/.agents/skills/` and are picked up by Kilo (and other agents) on the next session.
+
+As a Claude Code plugin (marketplace `piros`, plugin `piros-spellbook`):
+
+```bash
+claude plugin marketplace add Piras2024/piros-spellbook
+claude plugin install piros-spellbook@piros
+```
+
+Or in one step from inside a session:
+
+```
+/plugin install piros-spellbook --marketplace Piras2024/piros-spellbook
+```
+
+For upstream's plugin installs (Claude Code, Codex, Copilot, Gemini CLI), see [mattpocock/skills](https://github.com/mattpocock/skills#installation-30-second-setup).
 
 ### Then run `/setup-matt-pocock-skills`
 

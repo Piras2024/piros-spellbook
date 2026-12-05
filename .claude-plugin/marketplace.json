@@ -1,15 +1,15 @@
 {
-  "name": "mattpocock",
+  "name": "piros",
   "owner": {
-    "name": "Matt Pocock",
-    "url": "https://www.aihero.dev"
+    "name": "Piras2024",
+    "url": "https://github.com/Piras2024"
   },
-  "description": "Matt Pocock's skills for real engineering, as an installable Claude Code plugin.",
+  "description": "Piras2024's agent skills (fork of mattpocock/skills), as an installable Claude Code plugin.",
   "plugins": [
     {
-      "name": "mattpocock-skills",
+      "name": "piros-spellbook",
       "source": "./",
-      "description": "Matt Pocock's agent skills for real engineering (grilling, spec/ticket flows, TDD, code review, domain modelling and more).",
+      "description": "Piras2024's agent skills: grilling, spec/ticket flows, TDD, code review, domain modelling, HTML reports and more.",
       "category": "engineering",
       "keywords": [
         "engineering",
