@@ -5,54 +5,89 @@ disable-model-invocation: true
 ---
 
 You have been provided a spec with tickets in the issue tracker. This skill's
-runner (`scripts/spec` next to this file) owns all scheduling and state; you
-own judgment at the leaves. Read [CONTRACT.md](./CONTRACT.md) first — it
-defines the file formats, statuses, budgets, and every command used below.
+runner (`scripts/spec` next to this file, called `spec` below) owns all
+scheduling and state; you own judgment at the leaves. Read
+[CONTRACT.md](./CONTRACT.md) first: it defines the ticket lines the runner
+reads, the statuses, the budgets, the report format, and every command used
+below.
+
+The runner drives two trackers with the same commands:
+
+- **Local markdown**: tickets are `.scratch/<slug>/issues/<NN>-<name>.md`.
+- **GitHub**: tickets are sub-issues of the spec issue (or carry a
+  `Part of #<spec>` line), and the runner talks to GitHub through `gh`, which
+  must be installed and authenticated.
+
+On any other tracker (GitLab, Linear, …) the runner does not apply: work the
+same steps by hand through the tracker doc, keeping the contract's statuses.
 
 ## Ground rules
 
-- Never track run state in the conversation. Disk is the only state: the
-  tracker files, the worktrees, the integration branch. Any session can
-  recover the full picture with `spec status <slug>` — including a fresh
-  session after a crash or compaction.
-- Communicate with subagents through **context pointers** — ticket paths,
-  the spec path, the exploration-notes directory, commit SHAs. Never paste
-  file contents into prompts; never paste diffs or test output into the
-  orchestrator context.
-- The runner enforces the budgets (report size, turns per ticket). A
-  rejected report or blown budget is not an argument — it is a signal to
-  split the ticket and respawn.
+- Never track run state in the conversation. The tracker, the worktrees, and
+  the integration branch are the only state, and `spec status <slug>` reads
+  the full picture back, including in a fresh session after a crash or
+  compaction.
+- Talk to subagents through **context pointers**, never pasted content.
+  `spec brief <slug> <id>` prints exactly the pointers an implementer needs
+  (ticket, spec, worktree, branch, absolute report path, notes directory,
+  budgets). Never paste file contents, diffs, or test output into prompts or
+  into the orchestrator context.
+- Start every subagent with a fresh context window, not a fork of this one.
+- The runner enforces the budgets (report size, turns per ticket). A rejected
+  report or a blown budget is not an argument: it is the signal to split the
+  ticket and respawn.
 
 ## Steps
 
-1. `bash <skill-dir>/scripts/spec init <slug>` — creates
-   `integration/<slug>` from the main branch if missing.
+1. Start the run:
+   - Local: `bash <skill-dir>/scripts/spec init <slug>`.
+   - GitHub: `bash <skill-dir>/scripts/spec init <slug> --github-parent <spec-issue>`,
+     where `<slug>` is a short name you pick for the run. It records the spec
+     issue and creates the `claimed` and `resolved` labels.
+
+   Either way it creates `integration/<slug>` from the main branch. Check the
+   ticket count it prints against the tracker before going on.
 
 2. Optional: one exploration subagent collects whatever the tickets need
-   (relevant files, external docs) and saves markdown notes **outside the
-   repo**, so implementers focus on implementation. Give every implementer
-   the notes directory.
+   (relevant files, external docs) and saves markdown notes in the notes
+   directory `spec brief` prints, which is outside the repo. Implementers then
+   spend their turns on implementation.
 
 3. Loop until the frontier is empty:
-   - `spec frontier <slug>` → `spec claim <slug> <NN>` (branch + worktree,
-     based on the integration tip).
-   - Spawn an implementer subagent per claimed ticket — `spec spawn` when
-     `spawn_command` is configured, otherwise your agent tooling; background
-     for concurrency. Its brief is pointers only. It builds the ticket with
-     the `tdd` skill (run tests with `-x --tb=short`) and writes the report
-     per the contract.
-   - When an implementer finishes: `spec integrate <slug> <NN>` — validates
-     the report, merges into the integration branch, marks the ticket
-     resolved. Exit 2 (conflict) → spawn a merger subagent to resolve in the
-     integration worktree, commit, rerun. Exit 3 (report rejected) → the
-     ticket is too big: split it per `/to-tickets` sizing rules and respawn.
-   - Kick off newly unblocked tickets as the frontier moves.
+   - `spec frontier <slug>` lists the claimable tickets. For each:
+     `spec claim <slug> <id>` (branch and worktree off the integration tip).
+   - Spawn one implementer subagent per claimed ticket, in the background so
+     they run concurrently: `spec spawn <slug> <id>` when `spawn_command` is
+     configured, otherwise your agent tooling. Its whole brief is the output
+     of `spec brief <slug> <id>`. It builds the ticket with the `tdd` skill,
+     running the project's tests fail-fast, commits in its worktree, and
+     writes its report at the absolute path from the brief.
+   - When an implementer finishes: `spec integrate <slug> <id>`. It validates
+     the report, merges the ticket branch into the integration branch, and
+     marks the ticket resolved (on GitHub it also posts the report as a
+     comment on the issue).
+     - Exit 2 (merge conflict): spawn a merger subagent to resolve it in the
+       integration worktree the message names, commit, then rerun the same
+       `integrate`.
+     - Exit 3 (report rejected): the ticket is too big. Split it per
+       `/to-tickets` sizing rules and respawn.
+   - Rerun `spec frontier` after every integrate: a ticket starts as soon as
+     its last blocker is resolved.
 
-4. Frontier empty → run the `code-review` skill on the integration branch.
-   Fix all findings in one fresh implementer subagent (same claim → report
-   → integrate loop, its own ticket and report).
+4. Frontier empty: check `spec status <slug>`. Tickets left in `needs-*`,
+   `ready-for-human`, or with an `INVALID` edge need the user, so list them
+   for the user instead of guessing. Then run the `code-review` skill once on
+   the integration branch and send every finding to one fresh fix
+   subagent. It works in a worktree off the integration tip and lands with a
+   plain merge; it does not open a second review round.
 
-5. If a draft PR exists, mark it ready; otherwise resolve the tickets the
-   way the issue tracker closes work and report the integration branch.
+5. Close out:
+   - GitHub, or any tracker that closes work through PRs: push the
+     integration branch and open a PR with `spec pr-body <slug>` as its body.
+     The `Closes #N` lines close exactly the resolved tickets when the PR
+     merges. If a draft PR already exists, update its body and mark it ready.
+   - Local markdown: the run ends on the integration branch. Report the branch
+     and the `spec pr-body` summary to the user.
 
-6. `spec prune <slug>` removes merged worktrees (branches are kept).
+6. `spec prune <slug>` removes the ticket worktrees (branches are kept as
+   history).

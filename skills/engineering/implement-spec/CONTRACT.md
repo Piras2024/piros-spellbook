@@ -1,114 +1,175 @@
 # Spec runner contract
 
-contract-version: 1
+contract-version: 2
 
 This contract defines the interface between three parties:
 
-1. **Ticket authors** (`/to-tickets`, `/wayfinder`, humans) — write markdown
-   files with a few structured lines.
-2. **The runner** (`scripts/spec`) — a state machine that reads only those
-   structured lines and owns branches, worktrees, merges, budgets, and
-   status transitions.
-3. **Agents** (implementers, mergers, reviewers, orchestrator) — do the
+1. **Ticket authors** (`/to-tickets`, `/wayfinder`, humans) write tickets
+   carrying a few structured lines or labels.
+2. **The runner** (`scripts/spec`) is a state machine that reads only those
+   lines and labels, and owns branches, worktrees, merges, budgets, and status
+   transitions.
+3. **Agents** (implementers, mergers, reviewers, the orchestrator) do the
    judgment work the runner cannot.
 
-The runner never reads or interprets ticket bodies beyond the structured
-lines below. All semantics live in markdown; all state transitions live in
-the runner. That separation is what keeps both general.
+The runner never interprets ticket bodies beyond the lines below. All
+semantics live in the tickets; all state transitions live in the runner. That
+separation is what keeps both general.
 
-## File layout
+## Trackers
+
+| Tracker  | Tickets are                                                        | Status lives in    |
+|----------|--------------------------------------------------------------------|--------------------|
+| `local`  | files `.scratch/<slug>/issues/<NN>-<name>.md`                      | the `Status:` line |
+| `github` | sub-issues of the spec issue, or issues with a `Part of #<spec>` line in their first 30 lines | labels and open/closed state |
+
+The tracker is the `tracker` config key. Without it the runner picks `local`
+when `.scratch/<slug>/issues/` exists, and `github` when the feature config
+names a `github_parent` (written by `spec init <slug> --github-parent <N>`).
+The GitHub tracker needs the `gh` CLI, installed and authenticated.
+
+## Layout
 
 ```
-.scratch/<feature-slug>/
-  spec.md                    the spec (prose, never parsed by the runner)
-  issues/
-    <NN>-<slug>.md           one ticket per file, numbered from 01
-    <NN>-<slug>-report.md    implementer's report, written next to its ticket
-  spec-runner.jsonc          optional per-repo config (see below)
+.scratch/
+  spec-runner.jsonc            optional repo config (see Config)
+  <slug>/
+    spec.md                    local tracker: the spec (prose, never parsed)
+    issues/<NN>-<name>.md      local tracker: one ticket per file, from 01
+    reports/<key>-report.md    implementer reports, both trackers
+    spec-runner.jsonc          optional feature config, overrides the repo's
 ```
 
-Worktrees live under the path configured by `worktree_dir`
-(default `.spec-worktrees/<feature-slug>/`); the runner adds that path to
-`.git/info/exclude` (local, untracked). The integration worktree
-(`_integration`) is reused across merges; ticket worktrees are removed by
-`spec prune` once resolved. Ticket branches are kept as history.
+`<key>` is the ticket file name without `.md` (local) or the issue number
+(GitHub). A report written next to its ticket, as contract version 1 placed
+it, is still accepted.
+
+Worktrees live under `worktree_dir` (default
+`.spec-worktrees/<slug>/<key>`), which the runner adds to `.git/info/exclude`.
+The integration worktree (`<slug>/_integration`) is created on demand by
+`integrate` and removed by `prune` once no ticket is claimed. Ticket worktrees
+are removed by `prune` once resolved; ticket branches are kept as history.
+
+The runner always works from the main checkout's root, so every command also
+works from inside a ticket worktree.
 
 ## Structured lines (the only thing the runner parses)
 
-Near the top (first 30 lines) of each ticket file:
+In the first 30 lines of a ticket (the file, or the GitHub issue body), in any
+markdown bold variant (`Name: v`, `**Name:** v`, `**Name**: v`):
 
 ```
-**Status:** ready-for-agent
-**Blocked by:** 01, 03        (or "None (can start immediately)")
+**Status:** ready-for-agent                     (local tracker only)
+**Blocked by:** 01, 03                           local: ticket numbers
+**Blocked by:** #41, #42                         GitHub: issue numbers
+**Blocked by:** None (can start immediately)
 ```
 
-- `Status:` — one of the triage vocabulary (`ready-for-agent`,
-  `needs-triage`, `needs-info`, `ready-for-human`, `wontfix`) plus the run
-  states `claimed` and `resolved`. Anything that is not `ready-for-agent`
-  is not claimable; anything that is not `resolved` is not done.
-- `Blocked by:` — ticket **numbers**, comma-separated. Titles are not edge
-  identifiers; a ticket whose blockers are all `resolved` is on the
-  frontier.
+- `Blocked by:` holds **numbers only**, or a value starting with `None`.
+  Titles or prose there are a contract violation: the runner warns, shows the
+  edge as `INVALID` in `status`, and keeps the ticket off the frontier rather
+  than guess. A local ticket without a `Blocked by:` line is treated the same.
+- On GitHub, native issue dependencies ("blocked by") count as edges too,
+  merged with the body line. Either is enough.
+
+## Statuses
+
+The triage vocabulary (`ready-for-agent`, `needs-triage`, `needs-info`,
+`ready-for-human`, `wontfix`) plus the run states `claimed` and `resolved`.
+Only `ready-for-agent` is claimable; only `resolved` satisfies a blocker.
+
+On GitHub, statuses are labels, read in this order:
+
+| Issue                              | Status                |
+|------------------------------------|-----------------------|
+| closed as completed                | `resolved`            |
+| closed as not planned              | `wontfix`             |
+| open, label `resolved`             | `resolved`            |
+| open, label `claimed`              | `claimed`             |
+| open, label `ready-for-agent`      | `ready-for-agent`     |
+| open, another triage label or none | that label, or `needs-triage` |
+
+A ticket is `resolved` as soon as it merges into the integration branch,
+while its issue stays open. That is what lets blocked tickets start mid-run;
+the issues close when the integration PR merges (`spec pr-body` writes the
+`Closes #N` lines).
 
 ## Status transitions (runner-owned)
 
-| Transition            | Command                          |
-|-----------------------|----------------------------------|
-| → `claimed`           | `spec claim <slug> <NN>`         |
-| → `resolved`          | `spec integrate <slug> <NN>` (after a validated report and successful merge) |
+| Transition    | Command                                                         |
+|---------------|-----------------------------------------------------------------|
+| → `claimed`   | `spec claim <slug> <id>` (only from `ready-for-agent`, only on the frontier) |
+| → `resolved`  | `spec integrate <slug> <id>` (after a validated report and a clean merge) |
 
 ## Budgets (runner-enforced)
 
-| Config key              | Default | Meaning                                              |
-|-------------------------|---------|------------------------------------------------------|
-| `max_turns_per_ticket`  | 50      | `Turns:` in the report must be ≤ this                |
-| `max_report_lines`      | 30      | report file must be ≤ this many lines                |
-| `max_wall_seconds`      | 3600    | hard cap when spawning via `spec spawn`              |
+| Config key             | Default | Meaning                                         |
+|------------------------|---------|-------------------------------------------------|
+| `max_turns_per_ticket` | 50      | the report's `Turns:` must be 1 to this         |
+| `max_report_lines`     | 30      | the report file must be at most this many lines |
+| `max_wall_seconds`     | 3600    | hard cap on `spec spawn`; exit 124 when hit     |
 
-A report that violates a budget is rejected (exit 3). The remedy is always
-the same: split the ticket per `/to-tickets` sizing rules and respawn.
-Prose cannot enforce a budget; the runner can.
+A report that breaks a budget is rejected (exit 3). The remedy is always the
+same: split the ticket per `/to-tickets` sizing rules and respawn. Prose
+cannot enforce a budget; the runner can.
 
-## Report format (implementer writes, runner validates)
+## Report format (the implementer writes, the runner validates)
 
-`<NN>-<slug>-report.md`, at most `max_report_lines` lines, all five fields
-required:
+`.scratch/<slug>/reports/<key>-report.md` (the absolute path is in
+`spec brief`), at most `max_report_lines` lines, all five fields present and
+non-empty:
 
 ```
 Ticket: 07-runner-designs-artifacts
 Files: seqpatchcore/runner.py, seqpatchcore/designs.py, tests/test_runner.py
 Tests: 14 passed (pytest -x --tb=short)
 Turns: 41
-Deviations: designs config schema differs from ticket — see designs.md ADR
+Deviations: designs config schema differs from ticket, see designs.md ADR
 ```
 
-`Deviations:` is `None` when the ticket landed as written. Full diffs stay
-in git; nobody pastes diffs into conversations.
+`Turns:` is read as its first number. `Deviations:` is `None` when the ticket
+landed as written. Full diffs stay in git; nobody pastes diffs into
+conversations.
 
 ## Commands
 
-All commands run inside the target repo. The runner touches only refs,
-worktrees, and `.scratch/` — never the user's current checkout.
+Ticket ids: `NN`, an unpadded number, or the file name `NN-name` (local); the
+issue number, with or without `#` (GitHub).
 
-| Command                        | Effect                                                                 |
-|--------------------------------|------------------------------------------------------------------------|
-| `spec init <slug>`             | create `integration/<slug>` from `main_branch` if missing             |
-| `spec frontier <slug>`         | list tickets that are `ready-for-agent` with all blockers `resolved`  |
-| `spec claim <slug> <NN>`       | set `claimed`, create branch + worktree off the integration tip       |
-| `spec integrate <slug> <NN>`   | validate report, merge into integration (no-ff), set `resolved`. Exit 2 = conflict: resolve in the integration worktree, commit, rerun. Exit 3 = report rejected |
-| `spec accept <slug> <NN> [r]`  | validate a report only (no merge, no status change)                   |
-| `spec status <slug>`           | ticket table from disk — the recovery point after any crash or compaction |
-| `spec prune <slug>`            | remove worktrees of resolved tickets                                   |
-| `spec spawn <slug> <NN>`       | run `spawn_command` (if configured) with a wall-clock cap              |
+| Command                         | Effect                                                                 |
+|---------------------------------|------------------------------------------------------------------------|
+| `spec init <slug> [--github-parent N]` | create `integration/<slug>` from `main_branch`; GitHub: record the spec issue, create the `claimed` and `resolved` labels |
+| `spec frontier <slug>`          | ids of tickets that are `ready-for-agent` with every blocker `resolved` |
+| `spec claim <slug> <id>`        | set `claimed`, create branch `<branch_prefix><slug>/<NN>` and its worktree off the integration tip |
+| `spec brief <slug> <id>`        | print the implementer's context pointers and budgets                    |
+| `spec integrate <slug> <id>`    | validate the report, merge into integration (no-ff), set `resolved`; GitHub: post the report as a comment. Exit 2 = conflict: resolve in the integration worktree, commit, rerun. Exit 3 = report rejected |
+| `spec accept <slug> <id> [r]`   | validate a report only (no merge, no status change)                     |
+| `spec status <slug>`            | ticket table from the tracker: the recovery point after any crash or compaction |
+| `spec pr-body <slug>`           | markdown PR body: landed and not-landed tickets; GitHub: `Closes #N` per resolved ticket |
+| `spec prune <slug>`             | remove worktrees of resolved tickets, and the integration worktree when nothing is claimed |
+| `spec spawn <slug> <id>`        | run `spawn_command` for a claimed ticket under `max_wall_seconds`       |
 
-## Config (`.scratch/spec-runner.jsonc`, all keys optional)
+Exit codes: 0 ok, 1 usage or state error, 2 merge conflict, 3 report
+rejected, 124 `spawn` hit its wall-clock cap.
+
+The runner touches git refs, its worktrees, `.scratch/<slug>/`, and on
+GitHub the run's labels and comments. It never touches the user's current
+checkout and never closes an issue.
+
+## Config (all keys optional)
+
+Read from `.scratch/<slug>/spec-runner.jsonc` first, then
+`.scratch/spec-runner.jsonc`, then the defaults:
 
 ```jsonc
 {
+  "tracker": "",                 // "local" or "github"; empty: detect
+  "github_parent": "",           // spec issue number (feature config)
   "main_branch": "main",
   "branch_prefix": "ticket/",
   "integration_prefix": "integration/",
   "worktree_dir": ".spec-worktrees",
+  "notes_dir": "",               // empty: $TMPDIR/spec-notes/<repo>-<slug>
   "max_turns_per_ticket": 50,
   "max_report_lines": 30,
   "max_wall_seconds": 3600,
@@ -116,15 +177,18 @@ worktrees, and `.scratch/` — never the user's current checkout.
 }
 ```
 
-`spawn_command` is a shell template with placeholders `{ticket}` (abs path
-to the ticket file), `{worktree}`, `{report}`, `{branch}`, `{turns}`
-(budget), `{wall}` (time cap). Leave empty to spawn subagents manually via
-the agent tooling. No `//` inside values (comment stripping is naive).
+One key per line. Comments start with `//`, so no value may contain `//`.
+
+`spawn_command` is a shell template with placeholders `{ticket}` (absolute
+path of the ticket file, or `#N` on GitHub), `{id}`, `{worktree}`,
+`{report}`, `{branch}`, `{turns}` (budget), and `{wall}` (time cap). Values
+are substituted as they are, unquoted. Leave it empty to spawn subagents with
+the agent tooling.
 
 ## Non-goals
 
 - The runner does not choose what to implement, how to test, or whether a
-  spec is well-sized. Agents and `/to-tickets` own that.
-- The runner does not target remote trackers (GitHub/GitLab). A tracker
-  adapter can implement the same structured-line contract later; the
-  command surface stays identical.
+  spec is well sized. Agents and `/to-tickets` own that.
+- Trackers other than local markdown and GitHub. Another tracker can join
+  behind the same command surface by mapping its own statuses and edges onto
+  this contract.
