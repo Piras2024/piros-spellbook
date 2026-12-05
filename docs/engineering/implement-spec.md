@@ -4,6 +4,8 @@
 
 It reads the tickets as a **task graph**, not a list. Blocking edges decide what can start, so at any moment there is a **frontier** of tickets whose blockers have all landed, and every ticket on the frontier runs at once. That is the difference from working the tickets one by one. The graph's shape sets the pace, not the tickets' order on the tracker.
 
+The bookkeeping is not left to the agent. A small **runner** script that ships with the skill owns every state change: it computes the frontier, claims tickets, creates the branches and worktrees, validates each implementer's report, merges, and marks tickets resolved. The agent only makes the judgment calls (what to build, how to resolve a conflict, when a ticket is too big), so a run survives a crash or a compaction: `spec status` reads the whole picture back from the tracker.
+
 ## When to reach for it
 
 You invoke this by typing `/implement-spec`, and the agent won't reach for it on its own.
@@ -17,19 +19,15 @@ You invoke this by typing `/implement-spec`, and the agent won't reach for it on
 
 ## Prerequisites
 
-- **An issue tracker.** The skill reads the tickets from, and resolves them on, the tracker [setup-matt-pocock-skills](https://aihero.dev/skills-setup-matt-pocock-skills) configured. If none has been configured, it stops and tells you to run that first rather than guessing.
-- **Tickets with blocking edges**, as [to-tickets](https://aihero.dev/skills-to-tickets) writes them. Without edges the graph is flat and every ticket starts at once.
+- **An issue tracker.** The skill reads the tickets from, and resolves them on, the tracker [setup-matt-pocock-skills](https://aihero.dev/skills-setup-matt-pocock-skills) configured. The runner drives two of them: local markdown files, and GitHub issues (the tickets are sub-issues of the spec issue, through the [`gh` CLI](https://cli.github.com), installed and authenticated). On any other tracker the agent works the same steps by hand.
+- **Tickets with blocking edges**, as [to-tickets](https://aihero.dev/skills-to-tickets) writes them: ticket numbers in a `Blocked by:` line, or native GitHub dependencies. Without edges the graph is flat and every ticket starts at once. An edge written as a title instead of a number keeps that ticket from starting, and `spec status` flags it, rather than letting the runner guess.
 - **A [harness](https://www.aihero.dev/ai-coding-dictionary/harness) that runs subagents in the background and gives each one a git worktree.** The skill exists to run tickets at the same time, so on a harness that runs subagents one at a time, it is only a slower `implement`.
 
 ## The integration branch
 
-Everything lands on one branch. Each implementer:
+Everything lands on one branch. For each ticket, the runner creates a worktree off the integration branch's tip. The implementer builds the ticket there with [tdd](https://aihero.dev/skills-tdd), red-green one slice at a time, and writes a five-line report (ticket, files, tests, turns, deviations). The runner then checks the report against the run's budgets and merges the ticket branch. A report that is too long, or a ticket that took too many turns, is rejected: the fix is to split the ticket, not to argue with the budget. A merge conflict goes to a merger subagent, and the run carries on.
 
-1. confirms its worktree is based on the integration branch before it starts,
-2. builds its ticket with [tdd](https://aihero.dev/skills-tdd), red-green one slice at a time,
-3. merges the integration branch tip into its own branch before reporting done, so landing it is a fast-forward.
-
-The tracker decides whether a pull request exists at all. If your tracker closes work through PRs, or you ask for one, the skill opens a draft PR after the first merge and marks it ready at the end. Otherwise the run stops on the integration branch with every ticket resolved the way your tracker closes work, which works fully offline against a local markdown tracker.
+The tracker decides whether a pull request exists at all. On GitHub, the run ends with one PR from the integration branch whose body closes exactly the tickets that landed. On a local markdown tracker, the run stops on the integration branch with every ticket resolved, fully offline.
 
 Implementers talk to the orchestrator through [context pointers](https://www.aihero.dev/ai-coding-dictionary/context-pointer) (the spec, the ticket, shared exploration notes, earlier commits) rather than pasted summaries. This keeps each subagent's prompt small and leaves room in the orchestrator's window for the graph.
 
@@ -57,7 +55,7 @@ Worktrees don't remove collisions; they postpone them to merge time. A blocking 
 
 **Blocked tickets never start, even after their blocker has merged.**
 
-This is a known problem on GitHub. The tracker's blocked-by count only drops when a blocker *closes*, and tickets typically close when the PR merges, which is the end of the run. The tracker is the right source for the starting graph but a stale one mid-run. Tell the orchestrator to track which tickets have merged into the integration branch itself and compute the frontier from that.
+This was a real problem on GitHub: the tracker's blocked-by count only drops when a blocker *closes*, and tickets close when the PR merges, at the end of the run. The runner no longer waits for that. A ticket counts as done the moment it merges into the integration branch (it gets a `resolved` label and stays open until the PR merges), so the tickets it blocks start straight away. If a ticket still won't start, `spec status` shows why: a blocker that hasn't landed, or an edge written as a title instead of a number.
 
 **Does this replace Sandcastle or an AFK script?**
 
@@ -72,7 +70,8 @@ A worktree holds only what git tracks. Tests that read gitignored fixtures, loca
 - Several implementers are running at once whenever the graph allows, not one after another.
 - A ticket starts as soon as its last blocker lands on the integration branch, not when the whole run ends.
 - Every ticket's trace shows `tdd` running, with a failing test before the code.
-- Merges into the integration branch are fast-forwards, not conflict resolutions.
+- Merges into the integration branch go through cleanly; a conflict is an exception that a merger subagent resolves, not the norm.
+- `spec status` at any point matches what you see on the tracker.
 - The run ends on one branch with every ticket resolved, and a PR only if your tracker wanted one.
 
 ## Where it fits

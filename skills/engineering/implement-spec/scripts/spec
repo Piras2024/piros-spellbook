@@ -1,65 +1,112 @@
 #!/usr/bin/env bash
-# spec — ticket state machine for spec-implementer runs.
-# Contract: CONTRACT.md (contract-version: 1), same directory as this script.
+# spec: ticket state machine for implement-spec runs.
+# Contract: ../CONTRACT.md (contract-version: 2).
 #
-# The runner parses only structured lines (Status / Blocked by / Turns and
-# friends) in ticket files; it never interprets ticket bodies. It touches
-# only git refs, worktrees under worktree_dir, and .scratch/ — never the
-# user's current checkout.
+# Two trackers share one command surface:
+#   local   tickets are files under .scratch/<slug>/issues/<NN>-<name>.md
+#   github  tickets are sub-issues of the spec issue, driven through `gh`
 #
-# Exit codes: 0 ok · 1 usage/state error · 2 merge conflict · 3 report rejected
+# The runner reads only the structured lines and labels the contract names;
+# it never interprets ticket bodies. It touches git refs, worktrees under
+# worktree_dir, .scratch/<slug>/, and (GitHub) the run's labels and comments.
+# It never touches the user's current checkout.
+#
+# Exit codes: 0 ok, 1 usage or state error, 2 merge conflict, 3 report rejected.
+# Portable: bash 3.2+ (the macOS default), BSD or GNU userland, any POSIX awk.
 
 set -euo pipefail
 
-SELF="${BASH_SOURCE[0]}"
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SELF="$SELF_DIR/$(basename "${BASH_SOURCE[0]}")"
+CONTRACT="$(cd "$SELF_DIR/.." && pwd)/CONTRACT.md"
+
 die()  { printf 'spec: %s\n' "$1" >&2; exit "${2:-1}"; }
 info() { printf '%s\n' "$1"; }
 warn() { printf 'spec: %s\n' "$1" >&2; }
 
 usage() {
-  cat <<'EOF'
+  cat >&2 <<'EOF'
 usage: spec <command> <feature-slug> [args]
 
 commands:
-  init <slug>                     create integration/<slug> if missing
-  frontier <slug>                 list tickets ready to claim
-  claim <slug> <NN>               claim ticket: branch + worktree off integration
-  integrate <slug> <NN>           validate report, merge, mark resolved
-  accept <slug> <NN> [report]     validate a report only (no merge)
-  status <slug>                   ticket table from disk (recovery point)
-  prune <slug>                    remove worktrees of resolved tickets
-  spawn <slug> <NN>               run spawn_command with a wall-clock cap
+  init <slug> [--github-parent N]  create integration/<slug>; for GitHub, record
+                                   the spec issue whose sub-issues are the tickets
+  frontier <slug>                  list tickets ready to claim (one id per line)
+  claim <slug> <id>                claim ticket: branch + worktree off integration
+  brief <slug> <id>                print the implementer's context pointers
+  integrate <slug> <id>            validate report, merge, mark resolved
+  accept <slug> <id> [report]      validate a report only (no merge)
+  status <slug>                    ticket table from the tracker (recovery point)
+  pr-body <slug>                   markdown PR body for the integration branch
+  prune <slug>                     remove worktrees of resolved tickets
+  spawn <slug> <id>                run spawn_command under a wall-clock cap
+
+<id> is the ticket number: NN (or the file name NN-name) for local tickets,
+the issue number for GitHub tickets.
 EOF
   exit 1
 }
 
 [[ $# -ge 2 ]] || usage
 cmd="$1"; slug="$2"; shift 2
+[[ "$slug" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid feature slug '$slug' (letters, digits, . _ - only)"
 
-# --- repo + config -------------------------------------------------------
+# --- repo root: always the main checkout, even when run from a worktree ----
 
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || die "run inside the target repo"
-CONFIG="$ROOT/.scratch/spec-runner.jsonc"
+common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+  || die "run inside the target repo"
+if [[ "$(basename "$common")" == ".git" ]]; then
+  ROOT="$(dirname "$common")"
+else
+  ROOT="$(git rev-parse --show-toplevel)"
+fi
 
-cfg() { # cfg KEY DEFAULT — single-line JSONC; no // inside values
-  local key="$1" def="$2" line val
-  if [[ -f "$CONFIG" ]]; then
-    line="$(sed 's://.*$::' "$CONFIG" \
-      | grep -E "^[[:space:]]*\"?${key}\"?[[:space:]]*:" \
-      | head -n 1 || true)"
-    if [[ -n "$line" ]]; then
-      val="$(printf '%s' "$line" \
-        | sed -E 's/^[^:]+:[[:space:]]*//' \
-        | sed 's/[[:space:]]*$//; s/,$//' \
-        | tr -d '"')"
-      if [[ -n "$val" ]]; then
-        printf '%s' "$val"
-        return 0
-      fi
-    fi
-  fi
-  printf '%s' "$def"
+FEAT_DIR="$ROOT/.scratch/$slug"
+ISSUES="$FEAT_DIR/issues"
+REPORTS="$FEAT_DIR/reports"
+REPO_CONFIG="$ROOT/.scratch/spec-runner.jsonc"
+FEAT_CONFIG="$FEAT_DIR/spec-runner.jsonc"
+
+# --- config: feature file, then repo file, then default -------------------
+
+cfg_from() { # cfg_from FILE KEY -> value, or nothing. One key per line, no // in values.
+  local file="$1" key="$2" line
+  [[ -f "$file" ]] || return 0
+  line="$(sed 's://.*$::' "$file" \
+    | grep -E "^[[:space:]]*\"?${key}\"?[[:space:]]*:" \
+    | head -n 1 || true)"
+  [[ -n "$line" ]] || return 0
+  printf '%s' "$line" \
+    | sed -E 's/^[^:]+:[[:space:]]*//' \
+    | sed 's/[[:space:]]*$//; s/,$//' \
+    | sed -E 's/^"(.*)"$/\1/'
 }
+
+cfg() { # cfg KEY DEFAULT
+  local v
+  v="$(cfg_from "$FEAT_CONFIG" "$1")"
+  [[ -n "$v" ]] || v="$(cfg_from "$REPO_CONFIG" "$1")"
+  [[ -n "$v" ]] || v="$2"
+  printf '%s' "$v"
+}
+
+# `init --github-parent N` must land before the tracker is resolved.
+if [[ "$cmd" == "init" && $# -ge 1 ]]; then
+  [[ "$1" == "--github-parent" && $# -ge 2 ]] || usage
+  parent="${2#\#}"
+  [[ "$parent" =~ ^[0-9]+$ ]] || die "--github-parent needs an issue number, got '$2'"
+  existing="$(cfg_from "$FEAT_CONFIG" github_parent)"
+  if [[ -n "$existing" && "$existing" != "$parent" ]]; then
+    die "$FEAT_CONFIG already names github_parent $existing; edit it by hand to change"
+  fi
+  if [[ -z "$existing" ]]; then
+    mkdir -p "$FEAT_DIR"
+    if [[ -f "$FEAT_CONFIG" ]]; then
+      die "$FEAT_CONFIG exists without github_parent; add \"github_parent\": $parent by hand"
+    fi
+    printf '{\n  "tracker": "github",\n  "github_parent": %s\n}\n' "$parent" > "$FEAT_CONFIG"
+  fi
+fi
 
 MAIN_BRANCH="$(cfg main_branch main)"
 BRANCH_PREFIX="$(cfg branch_prefix "ticket/")"
@@ -69,108 +116,320 @@ MAX_TURNS="$(cfg max_turns_per_ticket 50)"
 MAX_LINES="$(cfg max_report_lines 30)"
 MAX_WALL="$(cfg max_wall_seconds 3600)"
 SPAWN_CMD="$(cfg spawn_command "")"
+tmp_base="${TMPDIR:-/tmp}"; tmp_base="${tmp_base%/}"
+NOTES_DIR="$(cfg notes_dir "$tmp_base/spec-notes/$(basename "$ROOT")-$slug")"
+PARENT="$(cfg github_parent "")"
+NOTES_DIR="${NOTES_DIR%/}"
 
-READY="ready-for-agent"; CLAIMED="claimed"; RESOLVED="resolved"
+for n in MAX_TURNS MAX_LINES MAX_WALL; do
+  [[ "${!n}" =~ ^[0-9]+$ ]] || die "config: $n must be a whole number, got '${!n}'"
+done
 
-ISSUES="$ROOT/.scratch/$slug/issues"
-[[ -d "$ISSUES" ]] || die "no ticket dir: $ISSUES"
+TRACKER="$(cfg tracker "")"
+if [[ -z "$TRACKER" ]]; then
+  if [[ -d "$ISSUES" ]]; then TRACKER=local
+  elif [[ -n "$PARENT" ]]; then TRACKER=github
+  fi
+fi
+case "$TRACKER" in
+  local)
+    [[ -d "$ISSUES" ]] || die "no ticket dir: $ISSUES" ;;
+  github)
+    [[ "$PARENT" =~ ^[0-9]+$ ]] \
+      || die "GitHub tracker needs the spec issue: spec init $slug --github-parent <issue>"
+    command -v gh >/dev/null 2>&1 || die "GitHub tracker needs the gh CLI (https://cli.github.com), authenticated" ;;
+  "")
+    die "no tickets for '$slug': expected $ISSUES/ (local) or run: spec init $slug --github-parent <issue>" ;;
+  *)
+    die "config: tracker must be 'local' or 'github', got '$TRACKER'" ;;
+esac
 
 INT_BRANCH="${INT_PREFIX}${slug}"
 INT_WT="$ROOT/$WT_DIR/$slug/_integration"
 
-# --- ticket helpers ------------------------------------------------------
+READY="ready-for-agent"; CLAIMED="claimed"; RESOLVED="resolved"
+TRIAGE_STATES=" needs-triage needs-info ready-for-human wontfix "
 
-ticket_file() { # ticket_file NN -> path (tolerates padded and unpadded NN)
-  local nn="$1" f padded
-  [[ "$nn" =~ ^[0-9]+$ ]] || return 1
-  for f in "$ISSUES/$nn"-*.md; do
-    if [[ -e "$f" ]]; then
-      printf '%s' "$f"
-      return 0
-    fi
-  done
-  padded="$(printf '%02d' "$((10#$nn))")"
-  for f in "$ISSUES/$padded"-*.md; do
-    if [[ -e "$f" ]]; then
-      printf '%s' "$f"
-      return 0
-    fi
-  done
-  return 1
-}
+TMPC="$(mktemp -d "${TMPDIR:-/tmp}/spec.XXXXXX")"
+trap 'rm -rf "$TMPC"' EXIT
 
-# Structured-line shape, all markdown bold variants:
-#   Status: v · **Status**: v · **Status:** v
-#   i.e. [*]* NAME [*]* : [*]* SPACE value
-# (no {0,2} intervals and no [[:space:]] classes: mawk supports neither)
-get_field() { # get_field FILE NAME -> value of first structured line in top 30
-  awk -v name="$2" '
-    NR<=30 && match($0, "^[ \\t]*[*]*" name "[*]*:[*]*[ \\t]*") {
-      print substr($0, RLENGTH + 1); exit
+# --- structured lines (local tickets and reports) -------------------------
+
+# Shape, every markdown bold variant: `Name: v`, `**Name**: v`, `**Name:** v`.
+# No {m,n} intervals or [[:space:]] classes: mawk supports neither.
+get_field() { # get_field FILE NAME [MAXLINE] -> value of the first matching line
+  awk -v name="$2" -v max="${3:-30}" '
+    NR <= max && match($0, "^[ \t]*[*]*" name "[*]*:[*]*[ \t]*") {
+      v = substr($0, RLENGTH + 1); sub(/[ \t\r]+$/, "", v); print v; exit
     }' "$1"
 }
 
-get_status() { # get_status FILE
-  get_field "$1" "Status" | tr -d ' \t'
-}
-
-set_field() { # set_field FILE NAME VALUE — rewrite first structured line, top 30
+set_field() { # set_field FILE NAME VALUE: rewrite the value, keep the line's markup
   local file="$1" name="$2" val="$3" tmp
   tmp="$file.tmp.$$"
-  if ! awk -v name="$name" -v val="$name: $val" '
-      NR <= 30 && !done && $0 ~ ("^[ \\t]*[*]*" name "[*]*:[*]*[ \\t]*"){ print val; done = 1; next }
+  if ! awk -v name="$name" -v val="$val" '
+      !done && NR <= 30 && match($0, "^[ \t]*[*]*" name "[*]*:[*]*[ \t]*") {
+        print substr($0, 1, RLENGTH) val; done = 1; next
+      }
       { print }
       END { if (!done) exit 3 }' "$file" > "$tmp"; then
     rm -f "$tmp"
-    die "no '$name:' line in $(basename "$file") (contract violation)" 1
+    die "no '$name:' line in the first 30 lines of $(basename "$file") (contract violation)"
   fi
   mv "$tmp" "$file"
 }
 
-blocker_nums() { # blocker_nums FILE -> numbers, one per line
-  get_field "$1" "Blocked by" | grep -oE '[0-9]+' || true
+# A Blocked-by value is "None ..." or a list of ticket numbers. Anything else
+# (titles, prose) is a contract violation and keeps the ticket off the
+# frontier: guessing at an edge is how a ticket starts too early.
+blocker_value_ok() {
+  local v="$1"
+  shopt -s nocasematch
+  if [[ "$v" =~ ^none ]]; then shopt -u nocasematch; return 0; fi
+  shopt -u nocasematch
+  [[ "$v" =~ ^[#0-9,[:space:]]*$ ]]
 }
 
-branch_for() { # branch_for TICKETPATH
-  local base; base="$(basename "$1" .md)"
-  printf '%s%s' "$BRANCH_PREFIX" "${base%%-*}"
+# --- local tracker --------------------------------------------------------
+
+is_ticket_file() {
+  case "$(basename "$1")" in
+    *-report.md) return 1 ;;
+    [0-9]*-*.md) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
-report_for() { # report_for TICKETPATH
-  local base; base="$(basename "$1" .md)"
-  printf '%s/%s-report.md' "$ISSUES" "$base"
+local_keys() { # ticket file names without .md, in order
+  local f
+  for f in "$ISSUES"/*.md; do
+    [[ -e "$f" ]] || continue
+    is_ticket_file "$f" || continue
+    basename "$f" .md
+  done
+}
+
+local_key_for() { # local_key_for ARG (NN, unpadded N, or NN-name) -> key
+  local arg="$1" f n
+  if [[ -f "$ISSUES/$arg.md" ]] && is_ticket_file "$ISSUES/$arg.md"; then
+    printf '%s' "$arg"; return 0
+  fi
+  [[ "$arg" =~ ^[0-9]+$ ]] || return 1
+  n=$((10#$arg))
+  for f in "$ISSUES"/*.md; do
+    [[ -e "$f" ]] || continue
+    is_ticket_file "$f" || continue
+    local num; num="$(basename "$f")"; num="${num%%-*}"
+    [[ "$num" =~ ^[0-9]+$ ]] || continue
+    if (( 10#$num == n )); then basename "$f" .md; return 0; fi
+  done
+  return 1
+}
+
+# --- GitHub tracker -------------------------------------------------------
+
+gh_view() { # gh_view N -> cached "state<TAB>reason<TAB>labels,<TAB>title<TAB>blocked-line"
+  local n="$1" c="$TMPC/view.$1"
+  if [[ ! -f "$c" ]]; then
+    gh issue view "$n" --json state,stateReason,labels,title,body --jq '
+      [ .state,
+        (.stateReason // ""),
+        ("," + ([.labels[].name] | join(",")) + ","),
+        .title,
+        ((.body // "") | split("\n") | .[:30] | map(sub("\r$"; ""))
+          | map(select(test("^\\s*[*]*[Bb]locked [Bb]y[*]*:")))
+          | (.[0] // "") | sub("^\\s*[*]*[Bb]locked [Bb]y[*]*:[*]*\\s*"; ""))
+      ] | @tsv' > "$c" || { rm -f "$c"; warn "gh issue view $n failed (is gh authenticated? does #$n exist?)"; return 1; }
+  fi
+  cat "$c"
+}
+
+gh_col() { gh_view "$1" | awk -F '\t' -v c="$2" '{ print $c }'; }
+
+gh_keys() { # issue numbers of the spec's tickets: sub-issues, plus "Part of #P" fallback
+  local c="$TMPC/keys"
+  if [[ ! -f "$c" ]]; then
+    # Native sub-issues; a repo without them answers 404, which is not fatal.
+    gh api "repos/{owner}/{repo}/issues/$PARENT/sub_issues" --paginate --jq '.[].number' \
+      > "$c.sub" 2>/dev/null || : > "$c.sub"
+    if ! gh issue list --state all --limit 1000 --json number,body --jq '
+        .[] | select((.body // "") | split("\n") | .[:30]
+          | map(select(test("^\\s*Part of #'"$PARENT"'\\b"))) | length > 0)
+        | .number' > "$c.part"; then
+      warn "gh issue list failed (is gh authenticated?)"; return 1
+    fi
+    cat "$c.sub" "$c.part" | grep -E '^[0-9]+$' | sort -n | uniq > "$c" || true
+  fi
+  cat "$c"
+}
+
+gh_ensure_labels() {
+  gh label create "$CLAIMED"  --color FBCA04 --description "implement-spec: an implementer is on it" --force >/dev/null \
+    || die "could not create label '$CLAIMED'"
+  gh label create "$RESOLVED" --color 0E8A16 --description "implement-spec: merged into the integration branch" --force >/dev/null \
+    || die "could not create label '$RESOLVED'"
+}
+
+# --- tracker-neutral ticket operations ------------------------------------
+
+keys() { # every ticket key; dies when the tracker cannot be read
+  if [[ "$TRACKER" == local ]]; then local_keys; return 0; fi
+  gh_keys > "$TMPC/keys.out" || die "cannot list the tickets of spec issue #$PARENT"
+  cat "$TMPC/keys.out"
+}
+
+key_for() { # key_for ARG -> key, or die
+  local arg="${1#\#}"
+  if [[ "$TRACKER" == local ]]; then
+    local_key_for "$arg" || die "no ticket '$1' in $ISSUES"
+  else
+    [[ "$arg" =~ ^[0-9]+$ ]] || die "GitHub ticket ids are issue numbers, got '$1'"
+    printf '%s' "$((10#$arg))"
+  fi
+}
+
+num_of() { # num_of KEY -> ticket number
+  if [[ "$TRACKER" == local ]]; then printf '%s' "${1%%-*}"; else printf '%s' "$1"; fi
+}
+
+status_of() { # status_of KEY -> one status word
+  local key="$1"
+  if [[ "$TRACKER" == local ]]; then
+    local s; s="$(get_field "$ISSUES/$key.md" Status | tr -d ' \t')"
+    printf '%s' "${s:-missing}"
+    return 0
+  fi
+  local state reason labels t
+  gh_view "$key" >/dev/null || { printf unreadable; return 0; }
+  state="$(gh_col "$key" 1)"; reason="$(gh_col "$key" 2)"; labels="$(gh_col "$key" 3)"
+  if [[ "$state" == CLOSED ]]; then
+    if [[ "$reason" == NOT_PLANNED ]]; then printf wontfix; else printf '%s' "$RESOLVED"; fi
+    return 0
+  fi
+  for t in "$RESOLVED" "$CLAIMED" "$READY" needs-triage needs-info ready-for-human wontfix; do
+    if [[ "$labels" == *",$t,"* ]]; then printf '%s' "$t"; return 0; fi
+  done
+  printf needs-triage
+}
+
+title_of() {
+  if [[ "$TRACKER" == local ]]; then
+    local t; t="$(awk 'NR <= 30 && /^#+ / { sub(/^#+ +/, ""); sub(/^[0-9]+: */, ""); print; exit }' "$ISSUES/$1.md")"
+    printf '%s' "${t:-$1}"
+  else
+    gh_col "$1" 4
+  fi
+}
+
+blocked_line() { # raw Blocked-by value, or the word MISSING
+  local v
+  if [[ "$TRACKER" == local ]]; then
+    if ! grep -qiE '^[[:space:]]*[*]*Blocked by[*]*:' <(head -n 30 "$ISSUES/$1.md"); then
+      printf MISSING; return 0
+    fi
+    v="$(get_field "$ISSUES/$1.md" "Blocked by")"
+  else
+    v="$(gh_col "$1" 5)"
+  fi
+  printf '%s' "$v"
+}
+
+blockers_of() { # blockers_of KEY -> blocker numbers, one per line; returns 4 on a bad edge
+  local key="$1" v
+  v="$(blocked_line "$key")"
+  if [[ "$TRACKER" == local && "$v" == MISSING ]]; then
+    warn "$key: no 'Blocked by:' line in its first 30 lines (contract violation)"; return 4
+  fi
+  if [[ -n "$v" ]] && ! blocker_value_ok "$v"; then
+    warn "$key: 'Blocked by: $v' is not 'None' or ticket numbers (contract violation)"; return 4
+  fi
+  {
+    if [[ "$TRACKER" == github ]]; then
+      gh api "repos/{owner}/{repo}/issues/$key/dependencies/blocked_by" --paginate --jq '.[].number' 2>/dev/null || true
+    fi
+    shopt -s nocasematch
+    if [[ ! "$v" =~ ^none ]]; then printf '%s\n' "$v" | grep -oE '[0-9]+' || true; fi
+    shopt -u nocasematch
+  } | awk 'NF { print $0 + 0 }' | sort -n | uniq
+}
+
+blocker_status() { # blocker_status NUMBER -> status of that ticket
+  local n="$1" k
+  if [[ "$TRACKER" == local ]]; then
+    k="$(local_key_for "$n")" || { printf missing; return 0; }
+    status_of "$k"
+  else
+    status_of "$n"
+  fi
+}
+
+on_frontier() { # on_frontier KEY: ready, and every blocker resolved
+  local key="$1" b bs list
+  [[ "$(status_of "$key")" == "$READY" ]] || return 1
+  list="$(blockers_of "$key")" || return 1
+  while IFS= read -r b; do
+    [[ -n "$b" ]] || continue
+    bs="$(blocker_status "$b")"
+    if [[ "$bs" == missing ]]; then warn "$key: blocked by missing ticket $b"; return 1; fi
+    [[ "$bs" == "$RESOLVED" ]] || return 1
+  done <<< "$list"
+  return 0
+}
+
+set_status() { # set_status KEY FROM TO
+  if [[ "$TRACKER" == local ]]; then
+    set_field "$ISSUES/$1.md" Status "$3"
+  else
+    gh issue edit "$1" --add-label "$3" --remove-label "$2" >/dev/null \
+      || die "gh issue edit $1 failed"
+    rm -f "$TMPC/view.$1"
+  fi
+}
+
+ticket_ref() { # human/agent pointer to the ticket itself
+  if [[ "$TRACKER" == local ]]; then printf '%s' "$ISSUES/$1.md"; else printf '#%s (gh issue view %s)' "$1" "$1"; fi
+}
+
+branch_for() { printf '%s%s/%s' "$BRANCH_PREFIX" "$slug" "$(num_of "$1")"; }
+wt_for()     { printf '%s/%s/%s/%s' "$ROOT" "$WT_DIR" "$slug" "$1"; }
+report_for() { # new location; a contract-v1 report next to the ticket still counts
+  local new="$REPORTS/$1-report.md" old="$ISSUES/$1-report.md"
+  if [[ ! -f "$new" && "$TRACKER" == local && -f "$old" ]]; then printf '%s' "$old"; else printf '%s' "$new"; fi
 }
 
 validate_report() { # validate_report REPORT
   local report="$1" lines turns key
-  local re="^[[:space:]]*[*]*%s[*]*:[*]*[[:space:]]*"
-  [[ -f "$report" ]] || die "missing report: $report — the implementer must write it (CONTRACT.md)" 3
-  lines="$(wc -l < "$report")"
+  [[ -f "$report" ]] || die "missing report: $report (the implementer must write it, see CONTRACT.md)" 3
+  lines="$(wc -l < "$report" | tr -d ' ')"
   if (( lines > MAX_LINES )); then
-    die "report has $lines lines > max_report_lines=$MAX_LINES — summarize or split the ticket" 3
+    die "report has $lines lines > max_report_lines=$MAX_LINES: summarize or split the ticket" 3
   fi
   for key in Ticket Files Tests Turns Deviations; do
-    grep -qE "$(printf "$re" "$key")" "$report" \
-      || die "report missing '$key:' field (CONTRACT.md)" 3
+    [[ -n "$(get_field "$report" "$key" 100000)" ]] \
+      || die "report missing or empty '$key:' field (CONTRACT.md)" 3
   done
-  turns="$(awk '/^[ \\t]*[*]*Turns[*]*:[*]*[ \\t]*/ { print; exit }' "$report" | grep -oE '[0-9]+' || true)"
+  turns="$(get_field "$report" Turns 100000 | grep -oE '[0-9]+' | head -n 1 || true)"
   [[ -n "$turns" ]] || die "report has no numeric 'Turns:' value" 3
-  if (( turns < 1 || turns > MAX_TURNS )); then
-    die "Turns: $turns outside 1..max_turns_per_ticket=$MAX_TURNS — split the ticket and respawn" 3
+  if (( 10#$turns < 1 || 10#$turns > MAX_TURNS )); then
+    die "Turns: $turns outside 1..max_turns_per_ticket=$MAX_TURNS: split the ticket and respawn" 3
   fi
 }
 
+# --- git helpers ----------------------------------------------------------
+
 ensure_exclude() {
-  local ex="$ROOT/.git/info/exclude"
+  local ex; ex="$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude"
   mkdir -p "$(dirname "$ex")"
-  if ! grep -qx "$WT_DIR" "$ex" 2>/dev/null; then
-    printf '%s\n' "$WT_DIR" >> "$ex"
+  if ! grep -qxF "/$WT_DIR/" "$ex" 2>/dev/null; then
+    printf '/%s/\n' "$WT_DIR" >> "$ex"
   fi
 }
 
 ensure_int_branch() {
   if ! git show-ref --verify --quiet "refs/heads/$INT_BRANCH"; then
-    git branch "$INT_BRANCH" "$MAIN_BRANCH" || die "cannot create $INT_BRANCH from $MAIN_BRANCH" 1
+    git show-ref --verify --quiet "refs/heads/$MAIN_BRANCH" \
+      || die "main branch '$MAIN_BRANCH' not found: set main_branch in $REPO_CONFIG"
+    git branch "$INT_BRANCH" "$MAIN_BRANCH" >/dev/null || die "cannot create $INT_BRANCH from $MAIN_BRANCH"
   fi
 }
 
@@ -178,136 +437,195 @@ ensure_int_wt() {
   if [[ ! -d "$INT_WT" ]]; then
     mkdir -p "$(dirname "$INT_WT")"
     ensure_int_branch
-    git worktree add "$INT_WT" "$INT_BRANCH" >/dev/null
+    ensure_exclude
+    git worktree add "$INT_WT" "$INT_BRANCH" >/dev/null 2>&1 \
+      || die "cannot add integration worktree at $INT_WT (is $INT_BRANCH checked out elsewhere?)"
   fi
 }
 
-# --- commands ------------------------------------------------------------
+run_capped() { # run_capped SECONDS CMD...: exit 124 when the cap is hit
+  local secs="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then exec timeout "$secs" "$@"; fi
+  if command -v gtimeout >/dev/null 2>&1; then exec gtimeout "$secs" "$@"; fi
+  # macOS ships neither: run the command in its own process group and kill
+  # the whole group when the alarm fires, as GNU timeout does.
+  exec perl -e '
+    my $secs = shift @ARGV;
+    my $pid = fork; die "fork: $!" unless defined $pid;
+    if ($pid == 0) { setpgrp(0, 0); exec @ARGV or die "exec: $!"; }
+    $SIG{ALRM} = sub { kill "TERM", -$pid; sleep 2; kill "KILL", -$pid; exit 124; };
+    alarm $secs;
+    waitpid($pid, 0);
+    exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+  ' "$secs" "$@"
+}
+
+# --- commands -------------------------------------------------------------
+
+KEYS_FILE="$TMPC/keys.list"
+case "$cmd" in frontier|status|pr-body|prune) keys > "$KEYS_FILE" ;; esac
 
 case "$cmd" in
 
   init)
     ensure_int_branch
-    info "$INT_BRANCH"
+    if [[ "$TRACKER" == github ]]; then
+      gh_ensure_labels
+      info "$INT_BRANCH (tracker: github, spec issue #$PARENT, $(gh_keys | wc -l | tr -d ' ') ticket(s))"
+    else
+      info "$INT_BRANCH (tracker: local, $(local_keys | wc -l | tr -d ' ') ticket(s))"
+    fi
     ;;
 
   frontier)
-    for f in "$ISSUES"/*.md; do
-      if [[ ! -e "$f" ]]; then continue; fi
-      if [[ "$(get_status "$f")" != "$READY" ]]; then continue; fi
-      ok=1
-      while IFS= read -r b; do
-        if [[ -z "$b" ]]; then continue; fi
-        if ! bf="$(ticket_file "$b")"; then
-          warn "$(basename "$f"): blocked by missing ticket $b"
-          ok=0
-          continue
-        fi
-        if [[ "$(get_status "$bf")" != "$RESOLVED" ]]; then
-          ok=0
-        fi
-      done <<< "$(blocker_nums "$f")"
-      if [[ $ok -eq 1 ]]; then
-        info "$(basename "$f" .md)"
-      fi
-    done
+    while IFS= read -r k; do
+      [[ -n "$k" ]] || continue
+      if on_frontier "$k"; then info "$k"; fi
+    done < "$KEYS_FILE"
     ;;
 
   claim)
-    nn="${1:-}"; [[ -n "$nn" ]] || usage
-    tf="$(ticket_file "$nn")" || die "no ticket $nn in $ISSUES" 1
-    st="$(get_status "$tf")"
-    if [[ "$st" != "$READY" ]]; then
-      die "ticket $(basename "$tf") status is '${st:-missing}', not '$READY'" 1
-    fi
-    base="$(basename "$tf" .md)"
-    branch="$(branch_for "$tf")"
+    [[ $# -ge 1 ]] || usage
+    key="$(key_for "$1")"
+    st="$(status_of "$key")"
+    [[ "$st" == "$READY" ]] || die "ticket $key status is '$st', not '$READY'"
+    on_frontier "$key" || die "ticket $key is not on the frontier: a blocker is not resolved (see spec status $slug)"
+    branch="$(branch_for "$key")"
     if git show-ref --verify --quiet "refs/heads/$branch"; then
-      die "branch $branch already exists — integrate or delete it first" 1
+      die "branch $branch already exists: integrate or delete it first"
     fi
-    wt="$ROOT/$WT_DIR/$slug/$base"
+    wt="$(wt_for "$key")"
     ensure_int_branch
     ensure_exclude
-    mkdir -p "$(dirname "$wt")"
-    git worktree add -b "$branch" "$wt" "$INT_BRANCH" >/dev/null
-    set_field "$tf" "Status" "$CLAIMED"
+    if [[ "$TRACKER" == github ]]; then gh_ensure_labels; fi
+    mkdir -p "$(dirname "$wt")" "$REPORTS"
+    git worktree add -b "$branch" "$wt" "$INT_BRANCH" >/dev/null 2>&1 \
+      || die "cannot add worktree $wt"
+    set_status "$key" "$READY" "$CLAIMED"
     info "$wt"
     ;;
 
+  brief)
+    [[ $# -ge 1 ]] || usage
+    key="$(key_for "$1")"
+    spec_ref="$FEAT_DIR/spec.md"
+    if [[ "$TRACKER" == github ]]; then spec_ref="#$PARENT (gh issue view $PARENT)"; fi
+    cat <<EOF
+ticket:    $(ticket_ref "$key")
+spec:      $spec_ref
+worktree:  $(wt_for "$key")
+branch:    $(branch_for "$key")
+report:    $(report_for "$key")
+notes:     $NOTES_DIR/
+contract:  $CONTRACT
+budget:    at most $MAX_TURNS turns; report at most $MAX_LINES lines
+rules:     work and commit only in the worktree; build the ticket test-first
+           (tdd skill); write the report at the absolute path above, in the
+           contract's five-field format; never touch the ticket's status.
+EOF
+    ;;
+
   integrate)
-    nn="${1:-}"; [[ -n "$nn" ]] || usage
-    tf="$(ticket_file "$nn")" || die "no ticket $nn in $ISSUES" 1
-    st="$(get_status "$tf")"
-    if [[ "$st" != "$CLAIMED" ]]; then
-      die "ticket $(basename "$tf") status is '${st:-missing}', not '$CLAIMED'" 1
-    fi
-    base="$(basename "$tf" .md)"
-    report="$(report_for "$tf")"
+    [[ $# -ge 1 ]] || usage
+    key="$(key_for "$1")"
+    st="$(status_of "$key")"
+    [[ "$st" == "$CLAIMED" ]] || die "ticket $key status is '$st', not '$CLAIMED'"
+    report="$(report_for "$key")"
     validate_report "$report"
+    branch="$(branch_for "$key")"
+    git show-ref --verify --quiet "refs/heads/$branch" || die "branch $branch not found"
     ensure_int_wt
-    branch="$(branch_for "$tf")"
-    if ! git -C "$INT_WT" merge --no-ff "$branch" -m "integrate($slug): ticket ${base%%-*}"; then
-      warn "merge conflict for $branch — resolve in $INT_WT, commit, then rerun: spec integrate $slug $nn"
+    if ! git -C "$INT_WT" merge --no-ff --no-edit "$branch" -m "integrate($slug): ticket $(num_of "$key")" 1>&2; then
+      warn "merge conflict for $branch: resolve in $INT_WT, commit, then rerun: spec integrate $slug $1"
       exit 2
     fi
-    set_field "$tf" "Status" "$RESOLVED"
-    info "resolved: $base (merged into $INT_BRANCH)"
+    set_status "$key" "$CLAIMED" "$RESOLVED"
+    if [[ "$TRACKER" == github ]]; then
+      gh issue comment "$key" --body-file "$report" >/dev/null \
+        || warn "merged and marked resolved, but posting the report on #$key failed"
+    fi
+    info "resolved: $key (merged into $INT_BRANCH)"
     ;;
 
   accept)
-    nn="${1:-}"; [[ -n "$nn" ]] || usage
-    tf="$(ticket_file "$nn")" || die "no ticket $nn in $ISSUES" 1
-    report=""
+    [[ $# -ge 1 ]] || usage
+    key="$(key_for "$1")"
     if [[ $# -ge 2 ]]; then
-      # after the global `shift 2`, the optional report path is $2
       [[ -f "$2" ]] || die "report file not found: $2" 3
       report="$2"
     else
-      report="$(report_for "$tf")"
+      report="$(report_for "$key")"
     fi
     validate_report "$report"
     info "report ok: $report"
     ;;
 
   status)
-    printf '%-30s %-16s %-12s %s\n' TICKET STATUS BLOCKERS REPORT
-    for f in "$ISSUES"/*.md; do
-      if [[ ! -e "$f" ]]; then continue; fi
-      base="$(basename "$f" .md)"
-      st="$(get_status "$f")"
-      nb="$(blocker_nums "$f" | tr '\n' ',')"
-      nb="${nb%,}"
-      if [[ -z "$nb" ]]; then nb="-"; fi
-      rep="-"
-      if [[ -f "$(report_for "$f")" ]]; then rep="yes"; fi
-      printf '%-30s %-16s %-12s %s\n' "$base" "${st:-missing}" "$nb" "$rep"
-    done
+    printf '%-32s %-16s %-12s %-6s %s\n' TICKET STATUS BLOCKED-BY REPORT TITLE
+    while IFS= read -r k; do
+      [[ -n "$k" ]] || continue
+      st="$(status_of "$k")"
+      if bl="$(blockers_of "$k" 2>/dev/null)"; then
+        nb="$(printf '%s' "$bl" | tr '\n' ',' | sed 's/,$//')"
+        nb="${nb:--}"
+      else
+        nb="INVALID"
+      fi
+      rep="-"; [[ -f "$(report_for "$k")" ]] && rep="yes"
+      label="$k"; [[ "$TRACKER" == github ]] && label="#$k"
+      printf '%-32s %-16s %-12s %-6s %s\n' "$label" "$st" "$nb" "$rep" "$(title_of "$k")"
+    done < "$KEYS_FILE"
     info "---"
-    info "integration branch: $INT_BRANCH (worktree: $( [[ -d "$INT_WT" ]] && echo "$INT_WT" || echo none))"
+    info "tracker: $TRACKER$( [[ "$TRACKER" == github ]] && printf ' (spec issue #%s)' "$PARENT" )"
+    info "integration branch: $INT_BRANCH (worktree: $( [[ -d "$INT_WT" ]] && printf '%s' "$INT_WT" || printf none))"
+    ;;
+
+  pr-body)
+    landed=""; open=""
+    while IFS= read -r k; do
+      [[ -n "$k" ]] || continue
+      st="$(status_of "$k")"
+      if [[ "$TRACKER" == github ]]; then line="#$k $(title_of "$k")"; else line="$k: $(title_of "$k")"; fi
+      if [[ "$st" == "$RESOLVED" ]]; then landed="$landed- $line"$'\n'; else open="$open- $line ($st)"$'\n'; fi
+    done < "$KEYS_FILE"
+    if [[ "$TRACKER" == github ]]; then info "Implements #$PARENT."; else info "Implements \`.scratch/$slug/spec.md\`."; fi
+    info ""
+    info "## Landed"
+    info ""
+    printf '%s' "${landed:-"- (none)"$'\n'}"
+    if [[ -n "$open" ]]; then info ""; info "## Not landed"; info ""; printf '%s' "$open"; fi
+    if [[ "$TRACKER" == github ]]; then
+      info ""
+      while IFS= read -r k; do
+        [[ -n "$k" ]] || continue
+        if [[ "$(status_of "$k")" == "$RESOLVED" ]]; then info "Closes #$k"; fi
+      done < "$KEYS_FILE"
+    fi
     ;;
 
   prune)
-    removed=0
-    claimed=0
-    for f in "$ISSUES"/*.md; do
-      if [[ ! -e "$f" ]]; then continue; fi
-      st="$(get_status "$f")"
+    removed=0; claimed=0
+    while IFS= read -r k; do
+      [[ -n "$k" ]] || continue
+      st="$(status_of "$k")"
       if [[ "$st" == "$CLAIMED" ]]; then claimed=$((claimed + 1)); fi
-      if [[ "$st" != "$RESOLVED" ]]; then continue; fi
-      base="$(basename "$f" .md)"
-      wt="$ROOT/$WT_DIR/$slug/$base"
+      [[ "$st" == "$RESOLVED" ]] || continue
+      wt="$(wt_for "$k")"
       if [[ -d "$wt" ]]; then
-        if ! git worktree remove "$wt" >/dev/null 2>&1; then
-          git worktree remove --force "$wt" >/dev/null 2>&1 \
-            || die "could not remove worktree $wt" 1
-        fi
+        git worktree remove "$wt" >/dev/null 2>&1 || git worktree remove --force "$wt" >/dev/null 2>&1 \
+          || die "could not remove worktree $wt"
         removed=$((removed + 1))
       fi
-    done
-    if [[ -d "$INT_WT" && $claimed -eq 0 ]]; then
-      if [[ -z "$(bash "$SELF" frontier "$slug")" ]]; then
-        git worktree remove "$INT_WT" >/dev/null 2>&1 || true
-        info "integration worktree removed (branch $INT_BRANCH kept)"
+    done < "$KEYS_FILE"
+    # The integration worktree is recreated on demand by integrate, so it is
+    # safe to drop whenever no claimed ticket may be mid-merge in it.
+    if [[ -d "$INT_WT" ]]; then
+      if (( claimed == 0 )); then
+        git worktree remove "$INT_WT" >/dev/null 2>&1 \
+          && info "integration worktree removed (branch $INT_BRANCH kept)" \
+          || warn "integration worktree has uncommitted changes, kept: $INT_WT"
+      else
+        info "integration worktree kept: $claimed ticket(s) still claimed"
       fi
     fi
     git worktree prune
@@ -315,30 +633,21 @@ case "$cmd" in
     ;;
 
   spawn)
-    nn="${1:-}"; [[ -n "$nn" ]] || usage
-    if [[ -z "$SPAWN_CMD" ]]; then
-      die "set spawn_command in $CONFIG (or spawn the subagent manually)" 1
-    fi
-    tf="$(ticket_file "$nn")" || die "no ticket $nn in $ISSUES" 1
-    st="$(get_status "$tf")"
-    if [[ "$st" != "$CLAIMED" ]]; then
-      die "claim the ticket first: spec claim $slug $nn" 1
-    fi
-    base="$(basename "$tf" .md)"
-    wt="$ROOT/$WT_DIR/$slug/$base"
-    branch="$(branch_for "$tf")"
+    [[ $# -ge 1 ]] || usage
+    [[ -n "$SPAWN_CMD" ]] || die "set spawn_command in $REPO_CONFIG (or spawn the subagent with your agent tooling)"
+    key="$(key_for "$1")"
+    [[ "$(status_of "$key")" == "$CLAIMED" ]] || die "claim the ticket first: spec claim $slug $1"
+    tref="$ISSUES/$key.md"; [[ "$TRACKER" == github ]] && tref="#$key"
     rcmd="$SPAWN_CMD"
-    rcmd="${rcmd//\{ticket\}/$tf}"
-    rcmd="${rcmd//\{worktree\}/$wt}"
-    rcmd="${rcmd//\{report\}/$(report_for "$tf")}"
-    rcmd="${rcmd//\{branch\}/$branch}"
+    rcmd="${rcmd//\{ticket\}/$tref}"
+    rcmd="${rcmd//\{id\}/$(num_of "$key")}"
+    rcmd="${rcmd//\{worktree\}/$(wt_for "$key")}"
+    rcmd="${rcmd//\{report\}/$(report_for "$key")}"
+    rcmd="${rcmd//\{branch\}/$(branch_for "$key")}"
     rcmd="${rcmd//\{turns\}/$MAX_TURNS}"
     rcmd="${rcmd//\{wall\}/$MAX_WALL}"
-    if command -v timeout >/dev/null 2>&1; then
-      exec timeout "$MAX_WALL" bash -c "$rcmd"
-    else
-      exec bash -c "$rcmd"
-    fi
+    trap - EXIT; rm -rf "$TMPC"
+    run_capped "$MAX_WALL" bash -c "$rcmd"
     ;;
 
   *)

@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Fake `gh` for the spec runner tests. It serves issues from
+# $FAKE_GH_STATE/issues.json, applies the caller's real --jq expression with
+# jq (gh embeds gojq; the expressions the runner uses behave the same in
+# both), records every call in $FAKE_GH_STATE/calls.log, and enforces the
+# one real-gh rule the runner depends on: a label must exist before an issue
+# can carry it.
+#
+# issues.json: [{ "number", "title", "body", "state": "OPEN"|"CLOSED",
+#                 "stateReason", "labels": [names], "sub_issues": [numbers],
+#                 "blocked_by": [numbers] }]
+# Switches: FAKE_GH_FAIL=1 (every call fails, as when not authenticated),
+#           FAKE_GH_NO_SUBISSUES=1, FAKE_GH_NO_DEPS=1 (those APIs answer 404).
+
+set -euo pipefail
+S="${FAKE_GH_STATE:?FAKE_GH_STATE not set}"
+DB="$S/issues.json"; LABELS="$S/labels.txt"
+touch "$LABELS"
+printf '%s\n' "gh $*" >> "$S/calls.log"
+
+if [[ "${FAKE_GH_FAIL:-}" == 1 ]]; then echo "gh: authentication required" >&2; exit 4; fi
+
+jqexpr=""; args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --jq) jqexpr="$2"; shift 2 ;;
+    --paginate) shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+set -- "${args[@]}"
+
+out() { if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr"; else cat; fi; }
+rest_shape='{number, title, body, state: (.state | ascii_downcase), labels: [.labels[] | {name: .}]}'
+exists() { jq -e --argjson n "$1" 'any(.[]; .number == $n)' "$DB" >/dev/null; }
+not_found() { echo "gh: HTTP 404: Not Found" >&2; exit 1; }
+
+case "$1 ${2:-}" in
+  "api "*)
+    path="$2"
+    if [[ "$path" =~ ^repos/\{owner\}/\{repo\}/issues/([0-9]+)/sub_issues$ ]]; then
+      [[ "${FAKE_GH_NO_SUBISSUES:-}" == 1 ]] && not_found
+      n="${BASH_REMATCH[1]}"; exists "$n" || not_found
+      jq --argjson n "$n" "(.[] | select(.number == \$n) | .sub_issues // []) as \$k
+        | [.[] | select(.number as \$x | \$k | index(\$x)) | $rest_shape]" "$DB" | out
+    elif [[ "$path" =~ ^repos/\{owner\}/\{repo\}/issues/([0-9]+)/dependencies/blocked_by$ ]]; then
+      [[ "${FAKE_GH_NO_DEPS:-}" == 1 ]] && not_found
+      n="${BASH_REMATCH[1]}"; exists "$n" || not_found
+      jq --argjson n "$n" "(.[] | select(.number == \$n) | .blocked_by // []) as \$k
+        | [.[] | select(.number as \$x | \$k | index(\$x)) | $rest_shape]" "$DB" | out
+    else
+      echo "fake gh: unsupported api path $path" >&2; exit 1
+    fi
+    ;;
+  "issue view")
+    n="$3"; exists "$n" || { echo "GraphQL: Could not resolve to an issue with the number of $n." >&2; exit 1; }
+    jq --argjson n "$n" '.[] | select(.number == $n)
+      | {number, title, body, state, stateReason: (.stateReason // null), labels: [.labels[] | {name: .}]}' "$DB" | out
+    ;;
+  "issue list")
+    jq '[.[] | {number, title, body, state, labels: [.labels[] | {name: .}]}]' "$DB" | out
+    ;;
+  "issue edit")
+    n="$3"; exists "$n" || not_found; shift 3
+    add=(); rm_=()
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --add-label) add+=("$2"); shift 2 ;;
+        --remove-label) rm_+=("$2"); shift 2 ;;
+        *) echo "fake gh: unsupported edit flag $1" >&2; exit 1 ;;
+      esac
+    done
+    for l in ${add[@]+"${add[@]}"}; do
+      grep -qxF "$l" "$LABELS" || { echo "could not add label: '$l' not found" >&2; exit 1; }
+      jq --argjson n "$n" --arg l "$l" 'map(if .number == $n then .labels = ((.labels + [$l]) | unique) else . end)' "$DB" > "$DB.tmp" && mv "$DB.tmp" "$DB"
+    done
+    for l in ${rm_[@]+"${rm_[@]}"}; do
+      jq --argjson n "$n" --arg l "$l" 'map(if .number == $n then .labels -= [$l] else . end)' "$DB" > "$DB.tmp" && mv "$DB.tmp" "$DB"
+    done
+    echo "https://github.com/o/r/issues/$n"
+    ;;
+  "issue comment")
+    n="$3"; exists "$n" || not_found
+    [[ "$4" == "--body-file" ]] || { echo "fake gh: expected --body-file" >&2; exit 1; }
+    mkdir -p "$S/comments"; cat "$5" >> "$S/comments/$n.md"
+    echo "https://github.com/o/r/issues/$n#issuecomment-1"
+    ;;
+  "label create")
+    grep -qxF "$3" "$LABELS" || printf '%s\n' "$3" >> "$LABELS"
+    ;;
+  *)
+    echo "fake gh: unsupported command: $*" >&2; exit 1 ;;
+esac

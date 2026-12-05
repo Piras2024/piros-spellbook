@@ -1,7 +1,11 @@
 {
-  // spec runner config — contract-version 1 (see implement-spec/CONTRACT.md)
+  // spec runner config, contract-version 2 (see implement-spec/CONTRACT.md).
   // All keys optional; these are the defaults. Copy to .scratch/spec-runner.jsonc
-  // and change only what differs.
+  // and keep only what differs. One key per line; no "//" inside values.
+
+  // "local" (tickets in .scratch/<slug>/issues/) or "github" (sub-issues of
+  // the spec issue, through the gh CLI). Empty: detected per run.
+  "tracker": "",
 
   "main_branch": "main",
   "branch_prefix": "ticket/",
@@ -12,10 +16,10 @@
   "max_report_lines": 30,
   "max_wall_seconds": 3600,
 
-  // Optional. Shell template the runner executes for `spec spawn`, with a
-  // wall-clock cap. Placeholders: {ticket} {worktree} {report} {branch}
-  // {turns} {wall}. Leave empty to spawn subagents via agent tooling instead.
+  // Optional. Shell template the runner executes for `spec spawn`, under the
+  // wall-clock cap. Placeholders: {ticket} {id} {worktree} {report} {branch}
+  // {turns} {wall}. Leave empty to spawn subagents with the agent tooling.
   // Example:
-  // "spawn_command": "kilo run --agent code {worktree} \"Implement {ticket} exactly; follow CONTRACT.md report rules; budget {turns} turns\"",
+  // "spawn_command": "kilo run --agent code {worktree} \"Implement {ticket} exactly; write the report to {report} per CONTRACT.md; budget {turns} turns\"",
   "spawn_command": ""
 }
