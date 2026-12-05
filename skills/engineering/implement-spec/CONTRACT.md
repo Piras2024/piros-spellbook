@@ -37,6 +37,8 @@ The GitHub tracker needs the `gh` CLI, installed and authenticated.
     spec.md                    local tracker: the spec (prose, never parsed)
     issues/<NN>-<name>.md      local tracker: one ticket per file, from 01
     reports/<key>-report.md    implementer reports, both trackers
+    runs/<time>-<pid>/         `spec run`: events.log, one log per implementer,
+                               integrate and merge logs
     spec-runner.jsonc          optional feature config, overrides the repo's
 ```
 
@@ -148,9 +150,45 @@ issue number, with or without `#` (GitHub).
 | `spec pr-body <slug>`           | markdown PR body: landed and not-landed tickets; GitHub: `Closes #N` per resolved ticket |
 | `spec prune <slug>`             | remove worktrees of resolved tickets, and the integration worktree when nothing is claimed |
 | `spec spawn <slug> <id>`        | run `spawn_command` for a claimed ticket under `max_wall_seconds`       |
+| `spec run <slug> [--parallel N]` | drive the whole graph with no orchestrator (see below)                 |
+| `spec reset <slug> <id>`        | put a claimed ticket back to `ready-for-agent`; deletes its branch, worktree, and report |
 
 Exit codes: 0 ok, 1 usage or state error, 2 merge conflict, 3 report
-rejected, 124 `spawn` hit its wall-clock cap.
+rejected, 4 `run` finished with tickets that need a human, 124 `spawn` hit
+its wall-clock cap, 130 `run` was interrupted.
+
+## `spec run`: the orchestrator-free loop
+
+`spec run` is the deterministic driver: no agent decides what happens next.
+It needs `spawn_command`, and calls an agent only at the leaves.
+
+1. **Resume.** A ticket already `claimed` when the run starts has no
+   implementer. With a report it is integrated; without one it is parked.
+2. **Fill.** While fewer than `max_parallel` implementers run, claim the next
+   frontier ticket and start `spec spawn` for it in the background.
+3. **Land.** When an implementer exits 0, `integrate` it. A conflict runs
+   `merge_command` in the integration worktree (if set), then integrates
+   again. The frontier is recomputed after every landing, so a ticket starts
+   the moment its last blocker lands.
+4. **Park** whatever needs judgment, and keep going with the rest of the
+   graph: a rejected or missing report, an implementer that failed or hit
+   `max_wall_seconds`, a conflict with no (or a failing) `merge_command`, a
+   failed claim. A parked ticket stays `claimed` and unmerged, and the
+   integration worktree is left clean (any half-done merge is aborted), so
+   nothing parked blocks unrelated tickets.
+5. **Stop** when nothing runs and nothing more can start. Exit 0 when every
+   ticket is `resolved`; otherwise exit 4 with one line per unresolved ticket
+   and why: parked (with the reason), never reached (a blocker did not land),
+   an invalid edge, or a triage status only a human can change.
+
+After exit 4: fix the cause, `spec reset` each parked ticket you want retried
+(or write its report by hand to keep its work), and rerun `spec run`. One run
+per feature at a time (a lock in `runs/.lock`; a lock left by a dead process
+is taken over). `TERM` or `INT` stops the implementers and exits 130; their
+tickets stay `claimed` for the next run to resume or park.
+
+`spec run` does not review the integration branch or open the PR. Those stay
+with you (or the orchestrator): run the review, then `spec pr-body`.
 
 The runner touches git refs, its worktrees, `.scratch/<slug>/`, and on
 GitHub the run's labels and comments. It never touches the user's current
@@ -173,17 +211,25 @@ Read from `.scratch/<slug>/spec-runner.jsonc` first, then
   "max_turns_per_ticket": 50,
   "max_report_lines": 30,
   "max_wall_seconds": 3600,
-  "spawn_command": ""
+  "spawn_command": "",
+  "max_parallel": 2,             // spec run: implementers at once
+  "merge_command": "",           // spec run: conflict resolver, in the integration worktree
+  "poll_seconds": 2              // spec run: how often it checks on implementers
 }
 ```
 
 One key per line. Comments start with `//`, so no value may contain `//`.
 
-`spawn_command` is a shell template with placeholders `{ticket}` (absolute
-path of the ticket file, or `#N` on GitHub), `{id}`, `{worktree}`,
+`spawn_command` and `merge_command` are shell templates with placeholders
+`{ticket}` (absolute path of the ticket file, or `#N` on GitHub), `{id}`,
+`{worktree}` (the ticket's), `{integration}` (the integration worktree),
 `{report}`, `{branch}`, `{turns}` (budget), and `{wall}` (time cap). Values
-are substituted as they are, unquoted. Leave it empty to spawn subagents with
-the agent tooling.
+are substituted as they are, unquoted. Both run under `max_wall_seconds`.
+`spawn_command` must exit 0 only when the implementer finished;
+`merge_command` runs inside the integration worktree with a merge in
+conflict, and must commit the resolution and exit 0. Leave `spawn_command`
+empty to spawn subagents with the agent tooling instead (then `spec run` is
+unavailable).
 
 ## Non-goals
 

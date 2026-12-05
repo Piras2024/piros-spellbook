@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Fake implementer / merger for the `spec run` tests, standing in for a real
+# agent behind spawn_command and merge_command.
+#
+#   fake-agent implement ID WORKTREE REPORT
+#   fake-agent merge INTEGRATION-WORKTREE
+#
+# What each ticket does comes from $FAKE_AGENT_PLAN, lines "ID MODE"
+# (default mode: ok):
+#   ok        commit t-ID.txt, write a valid report
+#   conflict  commit shared.txt (so two of these collide), valid report
+#   bigturns  commit, report with Turns: 99 (over budget)
+#   noreport  commit, write no report
+#   fail      exit 7 without doing anything
+#   slow      sleep 30 (to hit max_wall_seconds)
+# Every implement call appends "start ID" / "end ID" to $FAKE_AGENT_LOG, so
+# tests can measure concurrency. FAKE_AGENT_SLEEP sets the work time (1s).
+# merge: resolves shared.txt to "merged" and commits; FAKE_AGENT_MERGE_FAIL=1
+# makes it fail instead.
+
+set -euo pipefail
+log() { [[ -n "${FAKE_AGENT_LOG:-}" ]] && printf '%s\n' "$1" >> "$FAKE_AGENT_LOG"; return 0; }
+
+case "$1" in
+  implement)
+    id="$2" wt="$3" report="$4"
+    mode="$(awk -v id="$id" '$1 == id { m = $2 } END { print m }' "${FAKE_AGENT_PLAN:-/dev/null}")"
+    mode="${mode:-ok}"
+    log "start $id"
+    case "$mode" in
+      fail) log "end $id"; exit 7 ;;
+      slow) sleep 30 ;;
+    esac
+    sleep "${FAKE_AGENT_SLEEP:-1}"
+    cd "$wt"
+    if [[ "$mode" == conflict ]]; then f=shared.txt; else f="t-$id.txt"; fi
+    printf '%s\n' "$id" > "$f"
+    git add "$f" && git commit -qm "ticket $id"
+    turns=3; [[ "$mode" == bigturns ]] && turns=99
+    if [[ "$mode" != noreport ]]; then
+      mkdir -p "$(dirname "$report")"
+      printf 'Ticket: %s\nFiles: %s\nTests: 1 passed\nTurns: %s\nDeviations: None\n' "$id" "$f" "$turns" > "$report"
+    fi
+    log "end $id"
+    ;;
+  merge)
+    [[ "${FAKE_AGENT_MERGE_FAIL:-}" == 1 ]] && exit 1
+    cd "$2"
+    printf 'merged\n' > shared.txt
+    git add shared.txt && git commit -qm "resolve conflict"
+    ;;
+  *) echo "fake-agent: unknown command $1" >&2; exit 1 ;;
+esac

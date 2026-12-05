@@ -21,5 +21,14 @@
   // {turns} {wall}. Leave empty to spawn subagents with the agent tooling.
   // Example:
   // "spawn_command": "kilo run --agent code {worktree} \"Implement {ticket} exactly; write the report to {report} per CONTRACT.md; budget {turns} turns\"",
-  "spawn_command": ""
+  "spawn_command": "",
+
+  // `spec run` only (the orchestrator-free loop). merge_command runs in the
+  // integration worktree on a merge conflict ({integration} is its path) and
+  // must commit the resolution. Empty: conflicts are parked for a human.
+  // Example:
+  // "merge_command": "claude -p \"Resolve the merge conflict in this repo, run the tests, commit\" --permission-mode acceptEdits",
+  "max_parallel": 2,
+  "merge_command": "",
+  "poll_seconds": 2
 }
