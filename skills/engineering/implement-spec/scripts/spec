@@ -75,16 +75,24 @@ FEAT_CONFIG="$FEAT_DIR/spec-runner.jsonc"
 # --- config: feature file, then repo file, then default -------------------
 
 cfg_from() { # cfg_from FILE KEY -> value, or nothing. One key per line, no // in values.
-  local file="$1" key="$2" line
+  local file="$1" key="$2" line v
   [[ -f "$file" ]] || return 0
   line="$(sed 's://.*$::' "$file" \
     | grep -E "^[[:space:]]*\"?${key}\"?[[:space:]]*:" \
     | head -n 1 || true)"
   [[ -n "$line" ]] || return 0
-  printf '%s' "$line" \
+  v="$(printf '%s' "$line" \
     | sed -E 's/^[^:]+:[[:space:]]*//' \
-    | sed 's/[[:space:]]*$//; s/,$//' \
-    | sed -E 's/^"(.*)"$/\1/'
+    | sed 's/[[:space:]]*$//; s/,$//')"
+  if [[ "$v" == \"*\" && ${#v} -ge 2 ]]; then
+    # A JSON string: drop the quotes and undo the escapes a shell template
+    # needs (\" and \\), so the command reaches bash as written.
+    v="${v:1:${#v}-2}"
+    v="${v//\\\\/$'\001'}"
+    v="${v//\\\"/\"}"
+    v="${v//$'\001'/\\}"
+  fi
+  printf '%s' "$v"
 }
 
 cfg() { # cfg KEY DEFAULT

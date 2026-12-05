@@ -230,6 +230,20 @@ CODE="${cfg_check##*exit=}"; OUT="$cfg_check"; ERR=""
 check "cap also holds without timeout/gtimeout (perl fallback)" 'code_is 124'
 
 # ==========================================================================
+case_name="config-json-escapes"
+new_repo local10
+ticket feat 01-a "None"
+mkdir -p .scratch/feat
+cat > .scratch/feat/spec-runner.jsonc <<'EOF'
+{
+  "spawn_command": "printf '%s|' \"a b\" 'c\\d' \"{id}\""
+}
+EOF
+spec claim feat 01
+spec spawn feat 01
+check "JSON escapes in a command template are undone (\\\" and \\\\)" 'code_is 0 && [[ "$OUT" == "a b|c\d|01|" ]]'
+
+# ==========================================================================
 case_name="config-and-errors"
 new_repo local9
 ticket feat 01-a "None"
