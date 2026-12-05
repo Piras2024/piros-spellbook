@@ -381,6 +381,39 @@ plan "01 conflict" "02 conflict"
 FAKE_AGENT_MERGE_FAIL=1 FAKE_AGENT_LOG="" spec run feat
 check "a failing merge_command parks the ticket, merge aborted" 'code_is 4 && out_has "merge_command failed" && int_clean feat'
 
+case_name="run-notes"
+new_repo run9
+ticket feat 01-a "None"
+ticket feat 02-b "None"
+ticket feat 03-c "None"
+ticket feat 04-d "None"
+ticket feat 05-e "None"
+run_config feat 3
+plan "01 notes" "02 deviates" "03 none" "04 bigturns,notes"
+FAKE_AGENT_LOG="" spec run feat
+check "run summary lists implementer notes and deviations" 'out_has "notes from implementers" && out_has "01-a  note: NOTE-01" && out_has "02-b  deviation: DEV-02"'
+check "None (any punctuation) and silent tickets stay out of the summary" '! out_has "03-c  note" && ! out_has "05-e  "'
+check "a parked ticket's notes are shown too" 'code_is 4 && out_has "04-d  note: NOTE-04"'
+check "notes are kept in the run's event log" 'events feat | grep -q "01-a  note: NOTE-01"'
+spec notes feat
+check "spec notes lists every ticket's notes" 'code_is 0 && [[ "$(printf "%s\n" "$OUT" | wc -l | tr -d " ")" == 3 ]] && out_has "04-d  note: NOTE-04"'
+spec pr-body feat
+check "pr-body carries a Notes from implementers section" 'out_has "## Notes from implementers" && out_has "- 01-a note: NOTE-01" && out_has "- 02-b deviation: DEV-02"'
+new_repo run9b
+ticket feat 01-a "None"
+run_config feat 1
+plan "01 ok"
+FAKE_AGENT_LOG="" spec run feat
+check "no notes, no notes section" 'code_is 0 && ! out_has "notes from implementers"'
+spec pr-body feat
+check "pr-body without notes has no section" '! out_has "Notes from implementers"'
+spec notes feat
+check "spec notes prints nothing when there are none" 'code_is 0 && [[ -z "$OUT" ]]'
+r="$WORK/r6.md"
+printf 'Ticket: x\nFiles: x\nTests: x\nTurns: 3\nDeviations: None\nNotes: check the width example\n' > "$r"
+spec accept feat 01 "$r"
+check "a six-field report with Notes: validates" 'code_is 0'
+
 case_name="run-guards"
 new_repo run7
 ticket feat 01-a "None"
@@ -501,6 +534,7 @@ EOF
 unset FAKE_AGENT_PLAN; FAKE_AGENT_LOG="" spec run feat
 check "run drives a GitHub chain to the end" 'code_is 0 && [[ "$(labels_of 31),$(labels_of 32),$(labels_of 33)" == "resolved,resolved,resolved" ]]'
 check "each GitHub ticket got its report comment" '(for n in 31 32 33; do [[ -f "$FAKE_GH_STATE/comments/$n.md" ]] || exit 1; done)'
+check "brief tells implementers about Notes:" 'spec brief feat 31; out_has "Notes: line"'
 check "issues stay open for the PR to close" '[[ "$(jq -r "[.[] | select(.number > 30) | .state] | unique | join(\",\")" "$FAKE_GH_STATE/issues.json")" == OPEN ]]'
 
 # ==========================================================================

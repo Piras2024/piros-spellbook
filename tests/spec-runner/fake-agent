@@ -13,6 +13,9 @@
 #   noreport  commit, write no report
 #   fail      exit 7 without doing anything
 #   slow      sleep 30 (to hit max_wall_seconds)
+#   notes     valid report with "Notes: NOTE-<ID>" (combine: "bigturns,notes")
+#   deviates  valid report with "Deviations: DEV-<ID>"
+#   none      valid report with explicit "Notes: None." (should stay silent)
 # Every implement call appends "start ID" / "end ID" to $FAKE_AGENT_LOG, so
 # tests can measure concurrency. FAKE_AGENT_SLEEP sets the work time (1s).
 # merge: resolves shared.txt to "merged" and commits; FAKE_AGENT_MERGE_FAIL=1
@@ -26,20 +29,22 @@ case "$1" in
     id="$2" wt="$3" report="$4"
     mode="$(awk -v id="$id" '$1 == id { m = $2 } END { print m }' "${FAKE_AGENT_PLAN:-/dev/null}")"
     mode="${mode:-ok}"
+    has() { [[ ",$mode," == *",$1,"* ]]; }
     log "start $id"
-    case "$mode" in
-      fail) log "end $id"; exit 7 ;;
-      slow) sleep 30 ;;
-    esac
+    if has fail; then log "end $id"; exit 7; fi
+    if has slow; then sleep 30; fi
     sleep "${FAKE_AGENT_SLEEP:-1}"
     cd "$wt"
-    if [[ "$mode" == conflict ]]; then f=shared.txt; else f="t-$id.txt"; fi
+    if has conflict; then f=shared.txt; else f="t-$id.txt"; fi
     printf '%s\n' "$id" > "$f"
     git add "$f" && git commit -qm "ticket $id"
-    turns=3; [[ "$mode" == bigturns ]] && turns=99
-    if [[ "$mode" != noreport ]]; then
+    turns=3; if has bigturns; then turns=99; fi
+    dev=None; if has deviates; then dev="DEV-$id"; fi
+    if ! has noreport; then
       mkdir -p "$(dirname "$report")"
-      printf 'Ticket: %s\nFiles: %s\nTests: 1 passed\nTurns: %s\nDeviations: None\n' "$id" "$f" "$turns" > "$report"
+      printf 'Ticket: %s\nFiles: %s\nTests: 1 passed\nTurns: %s\nDeviations: %s\n' "$id" "$f" "$turns" "$dev" > "$report"
+      if has notes; then printf 'Notes: NOTE-%s\n' "$id" >> "$report"; fi
+      if has none; then printf 'Notes: None.\n' >> "$report"; fi
     fi
     log "end $id"
     ;;
