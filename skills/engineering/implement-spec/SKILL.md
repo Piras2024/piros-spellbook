@@ -27,8 +27,8 @@ When `spawn_command` is configured and the user wants the run to go on
 without an orchestrating agent (overnight, AFK, or simply cheaper),
 `spec run <slug> [--parallel N]` does all of step 3 deterministically: it
 claims, spawns, integrates, recomputes the frontier, and parks anything that
-needs judgment instead of deciding it. Exit 0 means every ticket landed: go
-straight to step 4. Exit 4 means some tickets need a human: show the user its
+needs judgment instead of deciding it. It ends by printing the implementers'
+notes. Exit 0 means every ticket landed: go straight to step 4. Exit 4 means some tickets need a human: show the user its
 list, and after the fixes, `spec reset` the parked tickets and rerun. See
 CONTRACT.md, "`spec run`".
 
@@ -72,7 +72,9 @@ CONTRACT.md, "`spec run`".
      configured, otherwise your agent tooling. Its whole brief is the output
      of `spec brief <slug> <id>`. It builds the ticket with the `tdd` skill,
      running the project's tests fail-fast, commits in its worktree, and
-     writes its report at the absolute path from the brief.
+     writes its report at the absolute path from the brief, putting anything
+     a reviewer should know (a doubt about the ticket, a surprising result)
+     on the report's `Notes:` line.
    - When an implementer finishes: `spec integrate <slug> <id>`. It validates
      the report, merges the ticket branch into the integration branch, and
      marks the ticket resolved (on GitHub it also posts the report as a
@@ -85,7 +87,9 @@ CONTRACT.md, "`spec run`".
    - Rerun `spec frontier` after every integrate: a ticket starts as soon as
      its last blocker is resolved.
 
-4. Frontier empty: check `spec status <slug>`. Tickets left in `needs-*`,
+4. Frontier empty: read `spec notes <slug>` and act on anything that
+   changes the plan (a flawed ticket, a follow-up); the rest goes to the user
+   with the final report. Check `spec status <slug>`. Tickets left in `needs-*`,
    `ready-for-human`, or with an `INVALID` edge need the user, so list them
    for the user instead of guessing. Then run the `code-review` skill once on
    the integration branch and send every finding to one fresh fix

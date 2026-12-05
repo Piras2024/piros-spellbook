@@ -118,8 +118,8 @@ cannot enforce a budget; the runner can.
 ## Report format (the implementer writes, the runner validates)
 
 `.scratch/<slug>/reports/<key>-report.md` (the absolute path is in
-`spec brief`), at most `max_report_lines` lines, all five fields present and
-non-empty:
+`spec brief`), at most `max_report_lines` lines. The first five fields are
+required and non-empty; `Notes:` is optional:
 
 ```
 Ticket: 07-runner-designs-artifacts
@@ -127,10 +127,20 @@ Files: seqpatchcore/runner.py, seqpatchcore/designs.py, tests/test_runner.py
 Tests: 14 passed (pytest -x --tb=short)
 Turns: 41
 Deviations: designs config schema differs from ticket, see designs.md ADR
+Notes: the ticket's retry example contradicts the spec's timeout section
 ```
 
 `Turns:` is read as its first number. `Deviations:` is `None` when the ticket
-landed as written. Full diffs stay in git; nobody pastes diffs into
+landed as written. `Notes:` is for anything a reviewer should know that is
+not a departure from the ticket: a doubt about the ticket or the spec, a
+surprising result, a follow-up. Leave it out or write `None` when there is
+nothing.
+
+Every `Deviations:` and `Notes:` that is not `None` is surfaced where a human
+will see it, so a concern raised in an unattended run is not lost in a log:
+`spec notes` lists them, `spec run` prints them for the tickets it touched
+(on exit 0 too), `spec pr-body` adds a "Notes from implementers" section, and
+on GitHub they are part of the report comment. Full diffs stay in git; nobody pastes diffs into
 conversations.
 
 ## Commands
@@ -147,7 +157,8 @@ issue number, with or without `#` (GitHub).
 | `spec integrate <slug> <id>`    | validate the report, merge into integration (no-ff), set `resolved`; GitHub: post the report as a comment. Exit 2 = conflict: resolve in the integration worktree, commit, rerun. Exit 3 = report rejected |
 | `spec accept <slug> <id> [r]`   | validate a report only (no merge, no status change)                     |
 | `spec status <slug>`            | ticket table from the tracker: the recovery point after any crash or compaction |
-| `spec pr-body <slug>`           | markdown PR body: landed and not-landed tickets; GitHub: `Closes #N` per resolved ticket |
+| `spec pr-body <slug>`           | markdown PR body: landed and not-landed tickets, implementers' notes; GitHub: `Closes #N` per resolved ticket |
+| `spec notes <slug>`             | every non-`None` `Deviations:` and `Notes:` line, per ticket            |
 | `spec prune <slug>`             | remove worktrees of resolved tickets, and the integration worktree when nothing is claimed |
 | `spec spawn <slug> <id>`        | run `spawn_command` for a claimed ticket under `max_wall_seconds`       |
 | `spec run <slug> [--parallel N]` | drive the whole graph with no orchestrator (see below)                 |
@@ -176,10 +187,12 @@ It needs `spawn_command`, and calls an agent only at the leaves.
    failed claim. A parked ticket stays `claimed` and unmerged, and the
    integration worktree is left clean (any half-done merge is aborted), so
    nothing parked blocks unrelated tickets.
-5. **Stop** when nothing runs and nothing more can start. Exit 0 when every
-   ticket is `resolved`; otherwise exit 4 with one line per unresolved ticket
-   and why: parked (with the reason), never reached (a blocker did not land),
-   an invalid edge, or a triage status only a human can change.
+5. **Stop** when nothing runs and nothing more can start. Print the
+   implementers' notes and deviations for every ticket landed or parked in
+   this run. Exit 0 when every ticket is `resolved`; otherwise exit 4 with
+   one line per unresolved ticket and why: parked (with the reason), never
+   reached (a blocker did not land), an invalid edge, or a triage status only
+   a human can change.
 
 After exit 4: fix the cause, `spec reset` each parked ticket you want retried
 (or write its report by hand to keep its work), and rerun `spec run`. One run

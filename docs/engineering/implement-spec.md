@@ -73,6 +73,7 @@ A worktree holds only what git tracks. Tests that read gitignored fixtures, loca
 - Merges into the integration branch go through cleanly; a conflict is an exception that a merger subagent resolves, not the norm.
 - `spec status` at any point matches what you see on the tracker.
 - An unattended `spec run` ends either with exit 0, or with a short list where each unresolved ticket has a concrete reason next to it.
+- When an implementer doubts its ticket, you hear about it: the doubt is in the run's closing summary and in the PR body, not only in a log nobody opens.
 - The run ends on one branch with every ticket resolved, and a PR only if your tracker wanted one.
 
 ## Where it fits

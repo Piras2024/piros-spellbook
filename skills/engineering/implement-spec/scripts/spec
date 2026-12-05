@@ -39,6 +39,7 @@ commands:
   accept <slug> <id> [report]      validate a report only (no merge)
   status <slug>                    ticket table from the tracker (recovery point)
   pr-body <slug>                   markdown PR body for the integration branch
+  notes <slug>                     implementers' Deviations and Notes, per ticket
   prune <slug>                     remove worktrees of resolved tickets
   spawn <slug> <id>                run spawn_command under a wall-clock cap
   run <slug> [--parallel N]        drive the whole graph without an orchestrator:
@@ -428,6 +429,37 @@ validate_report() { # validate_report REPORT
   fi
 }
 
+is_none() { # is_none VALUE: empty, or "None" (any case, maybe followed by punctuation)
+  local v="$1" r=1
+  shopt -s nocasematch
+  if [[ -z "$v" || "$v" =~ ^none([^a-z]|$) ]]; then r=0; fi
+  shopt -u nocasematch
+  return $r
+}
+
+notes_of() { # notes_of KEY -> "kind<TAB>text" per non-empty Deviations / Notes in its report
+  local r f v
+  r="$(report_for "$1")"
+  [[ -f "$r" ]] || return 0
+  for f in Deviations Notes; do
+    v="$(get_field "$r" "$f" 100000)"
+    is_none "$v" && continue
+    printf '%s\t%s\n' "$(printf '%s' "$f" | tr 'A-Z' 'a-z' | sed 's/s$//')" "$v"
+  done
+}
+
+label_of() { if [[ "$TRACKER" == github ]]; then printf '#%s' "$1"; else printf '%s' "$1"; fi; }
+
+print_notes() { # print_notes KEY...: one line per note, "  <ticket>  <kind>: <text>"
+  local k kind text
+  for k in "$@"; do
+    while IFS=$'\t' read -r kind text; do
+      [[ -n "$kind" ]] || continue
+      printf '  %s  %s: %s\n' "$(label_of "$k")" "$kind" "$text"
+    done <<< "$(notes_of "$k")"
+  done
+}
+
 # --- git helpers ----------------------------------------------------------
 
 ensure_exclude() {
@@ -497,7 +529,7 @@ forget() { rm -f "$TMPC"/view.* "$TMPC"/keys*; } # drop cached GitHub reads
 # --- commands -------------------------------------------------------------
 
 KEYS_FILE="$TMPC/keys.list"
-case "$cmd" in frontier|status|pr-body|prune) keys > "$KEYS_FILE" ;; esac
+case "$cmd" in frontier|status|pr-body|prune|notes) keys > "$KEYS_FILE" ;; esac
 
 case "$cmd" in
 
@@ -555,7 +587,9 @@ contract:  $CONTRACT
 budget:    at most $MAX_TURNS turns; report at most $MAX_LINES lines
 rules:     work and commit only in the worktree; build the ticket test-first
            (tdd skill); write the report at the absolute path above, in the
-           contract's five-field format; never touch the ticket's status.
+           contract's format; never touch the ticket's status. Anything a
+           reviewer should know (a doubt about the ticket or spec, a
+           surprising result, a follow-up) goes on the report's Notes: line.
 EOF
     ;;
 
@@ -628,6 +662,11 @@ EOF
     info ""
     printf '%s' "${landed:-"- (none)"$'\n'}"
     if [[ -n "$open" ]]; then info ""; info "## Not landed"; info ""; printf '%s' "$open"; fi
+    all_notes="$(print_notes $(cat "$KEYS_FILE"))"
+    if [[ -n "$all_notes" ]]; then
+      info ""; info "## Notes from implementers"; info ""
+      printf '%s\n' "$all_notes" | sed -E 's/^  ([^ ]+)  /- \1 /'
+    fi
     if [[ "$TRACKER" == github ]]; then
       info ""
       while IFS= read -r k; do
@@ -674,6 +713,10 @@ EOF
     rcmd="$(fill_template "$SPAWN_CMD" "$key")"
     trap - EXIT; rm -rf "$TMPC"
     run_capped "$MAX_WALL" bash -c "$rcmd"
+    ;;
+
+  notes)
+    print_notes $(cat "$KEYS_FILE")
     ;;
 
   reset)
@@ -729,7 +772,8 @@ EOF
     trap 'ev "interrupted: implementers stopped; their tickets stay claimed (rerun spec run, or spec reset)"; exit 130' INT TERM
 
     ev() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$EVENTS"; }
-    park() { parked="$parked$1"$'\t'"$2"$'\n'; ev "parked $1: $2"; }
+    touched=""     # keys landed or parked in this run, for the notes summary
+    park() { parked="$parked$1"$'\t'"$2"$'\n'; touched="$touched $1"; ev "parked $1: $2"; }
     sub() { "$BASH" "$SELF" "$@"; } # fresh runner process: no stale cache
 
     abort_merge() {
@@ -751,7 +795,7 @@ EOF
         fi
       fi
       case "$c" in
-        0) resolved_n=$((resolved_n + 1)); ev "resolved $key" ;;
+        0) resolved_n=$((resolved_n + 1)); touched="$touched $key"; ev "resolved $key" ;;
         2) abort_merge; park "$key" "merge conflict with the integration branch (set merge_command, or resolve by hand)" ;;
         3) park "$key" "report rejected: $(printf '%s' "$out" | tail -n 1 | sed 's/^spec: //')" ;;
         *) park "$key" "integrate failed (exit $c): $(printf '%s' "$out" | tail -n 1 | sed 's/^spec: //')" ;;
@@ -830,6 +874,11 @@ EOF
     done <<< "$(keys)"
 
     ev "done: $resolved_n resolved in this run, $not_done not resolved"
+    run_notes="$(print_notes $touched)"
+    if [[ -n "$run_notes" ]]; then
+      info "notes from implementers (read these before merging):"
+      printf '%s\n' "$run_notes" | tee -a "$EVENTS"
+    fi
     if (( not_done > 0 )); then
       info "needs a human:"; printf '%s' "$summary"
       info "fix those, spec reset $slug <id> where a ticket is parked, then rerun: spec run $slug"
