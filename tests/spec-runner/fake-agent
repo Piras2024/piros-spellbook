@@ -21,8 +21,19 @@
 # tests can measure concurrency. FAKE_AGENT_SLEEP sets the work time (1s).
 # merge: resolves shared.txt to "merged" and commits; FAKE_AGENT_MERGE_FAIL=1
 # makes it fail instead.
+# FAKE_AGENT_JSON=1: finish every command the way `claude -p --output-format
+# json` does, one JSON result line on stdout (after a stderr warning), with
+# usage numbers derived from the ticket id so tests can check the sums.
 
 set -euo pipefail
+emit_json() { # emit_json N RESULT-TEXT-ALREADY-JSON-ESCAPED
+  [[ "${FAKE_AGENT_JSON:-}" == 1 ]] || return 0
+  local n="$1"
+  echo "Warning: this sign-in can end at any time" >&2
+  printf '{"type":"result","subtype":"success","is_error":false,"duration_ms":%d,"num_turns":%d,"result":"%s","total_cost_usd":%s,"usage":{"input_tokens":%d,"cache_creation_input_tokens":%d,"cache_read_input_tokens":%d,"output_tokens":%d,"iterations":[{"input_tokens":1,"output_tokens":1}]},"modelUsage":{"m":{"inputTokens":9}}}\n' \
+    "$((n * 1000))" "$n" "$2" "$(LC_ALL=C awk -v n="$n" 'BEGIN { printf "%.2f", n / 10 }')" \
+    "$((n * 10))" "$((n * 1000))" "$((n * 2000))" "$((n * 100))"
+}
 log() { [[ -n "${FAKE_AGENT_LOG:-}" ]] && printf '%s\n' "$1" >> "$FAKE_AGENT_LOG"; return 0; }
 
 case "$1" in
@@ -48,17 +59,20 @@ case "$1" in
       if has none; then printf 'Notes: None.\n' >> "$report"; fi
     fi
     log "end $id"
+    emit_json "$((10#$id))" 'implemented \"'"$id"'\" (the text mentions \"input_tokens\":999999)'
     ;;
   merge)
     [[ "${FAKE_AGENT_MERGE_FAIL:-}" == 1 ]] && exit 1
     cd "$2"
     printf 'merged\n' > shared.txt
     git add shared.txt && git commit -qm "resolve conflict"
+    emit_json 7 'resolved'
     ;;
   review)
     # Prints a findings document on stdout, the way `claude -p` would.
     # FAKE_AGENT_REVIEW_FAIL=1 exits 3; FAKE_AGENT_REVIEW_COMMIT=1 also commits
     # (a review must not change code: the runner discards it).
+    if [[ "${FAKE_AGENT_JSON:-}" == 1 ]]; then exec 3>&1 1>/dev/null; fi
     echo "# Review of $4 against $3 for spec $2"
     echo "HEAD=$(git rev-parse HEAD)"
     echo "FILES=$(git ls-files | grep -c '^t-' || true)"
@@ -67,6 +81,10 @@ case "$1" in
     [[ "${FAKE_AGENT_REVIEW_FAIL:-}" == 1 ]] && exit 3
     if [[ "${FAKE_AGENT_REVIEW_COMMIT:-}" == 1 ]]; then
       echo sneaky > sneaky.txt && git add sneaky.txt && git commit -qm "review edit"
+    fi
+    if [[ "${FAKE_AGENT_JSON:-}" == 1 ]]; then
+      exec 1>&3
+      emit_json 9 '# Findings\n\n- \"quoted\" finding one\n- finding two'
     fi
     ;;
   *) echo "fake-agent: unknown command $1" >&2; exit 1 ;;

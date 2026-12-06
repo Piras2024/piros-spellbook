@@ -21,6 +21,9 @@
   // {turns} {wall}. Leave empty to spawn subagents with the agent tooling.
   // Example:
   // "spawn_command": "kilo run --agent code {worktree} \"Implement {ticket} exactly; write the report to {report} per CONTRACT.md; budget {turns} turns\"",
+  // With claude, add --output-format json so the run records each agent's
+  // token usage and cost (summary.md, runs/<run>/usage.tsv):
+  // "spawn_command": "cd {worktree} && claude -p \"Implement ticket {ticket}; write the report to {report} per CONTRACT.md\" --output-format json --permission-mode acceptEdits",
   "spawn_command": "",
 
   // `spec run` only (the orchestrator-free loop). merge_command runs in the
@@ -34,7 +37,7 @@
   // {integration_branch} {integration} {review} {wall}. Quote them: GitHub
   // values start with "#", a shell comment when unquoted.
   // Example:
-  // "review_command": "claude -p \"/code-review since {base}, against the spec {spec}. Print the findings; change nothing.\" --permission-mode plan",
+  // "review_command": "claude -p \"/code-review since {base}, against the spec {spec}. Print the findings; change nothing.\" --output-format json --permission-mode plan",
   "max_parallel": 2,
   "merge_command": "",
   "review_command": "",
