@@ -75,8 +75,9 @@ ISSUES="$FEAT_DIR/issues"
 REPORTS="$FEAT_DIR/reports"
 REPO_CONFIG="$ROOT/.scratch/spec-runner.jsonc"
 FEAT_CONFIG="$FEAT_DIR/spec-runner.jsonc"
+USER_CONFIG="${SPEC_RUNNER_USER_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/spec-runner/spec-runner.jsonc}"
 
-# --- config: feature file, then repo file, then default -------------------
+# --- config: feature file, then repo file, then user file, then default ---
 
 # Drop // comments, but only outside JSON strings: a value may hold a URL.
 strip_comments() { # strip_comments FILE (defined before nawk, so plain awk in C locale)
@@ -123,6 +124,7 @@ cfg() { # cfg KEY DEFAULT
   local v
   v="$(cfg_from "$FEAT_CONFIG" "$1")"
   [[ -n "$v" ]] || v="$(cfg_from "$REPO_CONFIG" "$1")"
+  [[ -n "$v" ]] || v="$(cfg_from "$USER_CONFIG" "$1")"
   [[ -n "$v" ]] || v="$2"
   printf '%s' "$v"
 }

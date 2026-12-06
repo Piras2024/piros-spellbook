@@ -283,7 +283,11 @@ checkout and never closes an issue.
 ## Config (all keys optional)
 
 Read from `.scratch/<slug>/spec-runner.jsonc` first, then
-`.scratch/spec-runner.jsonc`, then the defaults:
+`.scratch/spec-runner.jsonc`, then the user config, then the defaults. The
+user config holds what every repo shares, such as the agent commands and
+models: `~/.config/spec-runner/spec-runner.jsonc` (`$XDG_CONFIG_HOME` is
+honoured), or the file `SPEC_RUNNER_USER_CONFIG` names. Each key is looked up
+on its own, so a repo overrides one key and inherits the rest:
 
 ```jsonc
 {

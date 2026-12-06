@@ -22,6 +22,9 @@ trap 'rm -rf "$WORK"' EXIT
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# Keep the developer's own user config out of the tests.
+export XDG_CONFIG_HOME="$WORK/xdg"
+unset SPEC_RUNNER_USER_CONFIG
 
 pass=0; fail=0; case_name=""
 OUT=""; ERR=""; CODE=0
@@ -649,6 +652,26 @@ sed -i.bak 's|{report}",|{report} {model}",|' .scratch/feat/spec-runner.jsonc
 FAKE_AGENT_LOG="" spec run feat
 check "{model} without a model stops spec run before any agent starts" 'code_is 1 && err_has "spawn_command uses {model}" && [[ ! -s "$FAKE_MODEL_LOG" ]]'
 unset FAKE_MODEL_LOG
+
+case_name="user-config"
+# A user config holds settings shared by every repo; repo and feature configs override it.
+new_repo user1
+ticket feat 01-a "None"
+mkdir -p "$XDG_CONFIG_HOME/spec-runner"
+printf '{\n  // shared by every repo\n  "model": "prov/user",\n  "max_turns_per_ticket": 7\n}\n' > "$XDG_CONFIG_HOME/spec-runner/spec-runner.jsonc"
+spec brief feat 01
+check "the user config applies when the repo sets nothing" 'code_is 0 && out_has "at most 7 turns"'
+printf '{\n  "max_turns_per_ticket": 9\n}\n' > .scratch/spec-runner.jsonc
+spec brief feat 01
+check "the repo config overrides the user config" 'out_has "at most 9 turns"'
+printf '{\n  "max_turns_per_ticket": 11\n}\n' > .scratch/feat/spec-runner.jsonc
+spec brief feat 01
+check "the feature config overrides both" 'out_has "at most 11 turns"'
+rm .scratch/spec-runner.jsonc .scratch/feat/spec-runner.jsonc
+printf '{\n  "max_turns_per_ticket": 13\n}\n' > "$WORK/other-user.jsonc"
+SPEC_RUNNER_USER_CONFIG="$WORK/other-user.jsonc" spec brief feat 01
+check "SPEC_RUNNER_USER_CONFIG points at another user config" 'out_has "at most 13 turns"'
+rm -r "$XDG_CONFIG_HOME/spec-runner"
 
 case_name="run-guards"
 new_repo run7
