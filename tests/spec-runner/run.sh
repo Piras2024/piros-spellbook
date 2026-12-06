@@ -586,6 +586,35 @@ check "opencode: review.md is the last step's text, the raw events kept in revie
 check "opencode: the reviewer gets a usage row" 'grep -q "$(printf "^reviewer\t-\t9\t")" "$rundir/usage.tsv"'
 unset FAKE_AGENT_PLAN
 
+case_name="run-quota"
+# quota_command runs at the start and the end of spec run; summary.md and the
+# terminal show before, after, and what this run used.
+new_repo run18
+ticket feat 01-a "None"
+# A value may hold // (a URL, a quoted "//"); a comment after it is dropped.
+run_config feat 1 '  "quota_command": "'"$AGENT"' quota https://quota.example/v1/usage \"x // y\"", // the gateway'
+export FAKE_QUOTA_STATE="$WORK/quota-run18" FAKE_QUOTA_ARGS="$WORK/quota-args-run18"
+FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "summary.md has a quota table: before, after, this run" 'code_is 0 && grep -q "^## Quota" "$rundir/summary.md" && grep -qxF "| daily | 1.5% | 2% | +0.5% |" "$rundir/summary.md" && grep -qxF "| monthly | 30% | 30.5% | +0.5% |" "$rundir/summary.md"'
+check "lines that are not label: number are ignored" '! grep -q "not a quota line" "$rundir/summary.md"'
+check "the terminal prints the quota line" 'out_has "quota: daily 1.5% -> 2% (+0.5%), monthly 30% -> 30.5% (+0.5%)"'
+check "quota_command ran exactly twice" '[[ "$(cat "$FAKE_QUOTA_STATE")" == 2 ]]'
+check "a // inside a config string is kept, a // comment after it is dropped" '[[ "$(cat "$FAKE_QUOTA_ARGS")" == "https://quota.example/v1/usage|x // y" ]]'
+new_repo run18b
+ticket feat 01-a "None"
+run_config feat 1 '  "quota_command": "'"$AGENT"' quota",'
+FAKE_QUOTA_FAIL=1 FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "a failing quota_command does not fail the run, and says where to look" 'code_is 0 && grep -q "not measured: quota_command failed" "$rundir/summary.md" && grep -q "quota service down" "$rundir/quota.log"'
+new_repo run18c
+ticket feat 01-a "None"
+run_config feat 1
+FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "without quota_command there is no quota section or line" 'code_is 0 && ! grep -q "^## Quota" "$rundir/summary.md" && ! out_has "quota:"'
+unset FAKE_QUOTA_STATE FAKE_QUOTA_ARGS
+
 case_name="run-guards"
 new_repo run7
 ticket feat 01-a "None"
