@@ -31,7 +31,8 @@ needs judgment instead of deciding it. It ends by printing the implementers'
 notes, runs `review_command` once if every ticket landed, and writes
 everything to `runs/<run>/summary.md` (its path is the last line printed),
 including each agent's token usage and cost when the agent commands use
-`claude -p ... --output-format json`. Add `--max-turns {turns}` to those
+`claude -p ... --output-format json` (or `opencode run --format json`, see
+CONTRACT.md, "Agents other than `claude -p`"). Add `--max-turns {turns}` to those
 commands so an agent stops at the turn budget instead of spending past it.
 Exit 0 means every ticket landed: go to step 4, starting from the summary's
 notes and `review.md` instead of running a second review. Exit 4 means some

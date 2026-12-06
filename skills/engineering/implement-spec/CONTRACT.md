@@ -251,8 +251,16 @@ runs can be compared). `summary.md` shows them as a table with a total row,
 the terminal prints the total, and `events.log` shows cost and turns as each
 implementer finishes. `spec review` writes its own `usage.tsv`.
 
+The runner reads `opencode run --format json` output the same way. opencode
+prints one event per line and no result line, so the runner sums its
+`step_finish` events: one per model call (a turn), with input, output plus
+reasoning, cache reads and writes, and cost. opencode reports a cost of 0 for
+a model it has no price for; give the model a `cost` in the opencode config to
+get one. See "Agents other than `claude -p`".
+
 With JSON output the review's stdout is JSON: the runner keeps it as
-`review.json` and writes the result text to `review.md` (this needs
+`review.json` and writes the result text (with opencode, the text of the
+last step) to `review.md` (this needs
 `python3` or `jq`; without either, `review.md` keeps the raw JSON). Agents
 that print no such line simply have no row; nothing else changes. Numbers
 are read without a JSON tool and summed in the C locale.
@@ -313,6 +321,31 @@ are substituted as they are, unquoted. Both run under `max_wall_seconds`.
 `spawn_command` must exit 0 only when the implementer finished;
 `merge_command` runs inside the integration worktree with a merge in
 conflict, and must commit the resolution and exit 0.
+
+### Agents other than `claude -p`
+
+Any command works, since the templates are plain shell. With
+[opencode](https://opencode.ai) and `--format json`, `spec run` also gets
+usage, measured turns, and the turn cap, as with Claude:
+
+```jsonc
+"spawn_command": "b=\"$(bash <skill-dir>/scripts/spec brief <slug> {id})\" && cd {worktree} && OPENCODE_CONFIG_CONTENT='{\"agents\":{\"spec-implementer\":{\"description\":\"spec runner implementer\",\"mode\":\"primary\",\"steps\":{turns}}}}' opencode run --standalone --format json --auto --agent spec-implementer -m <provider>/<model> \"You are an implementer subagent for one ticket. Your whole brief follows. $b\"",
+```
+
+- `"steps": {turns}` is the turn cap. opencode has no flag for it, so the
+  command defines an agent inline through `OPENCODE_CONFIG_CONTENT`. At its
+  cap opencode makes a last call without tools and exits 0, so the runner
+  treats a run that used all `max_turns_per_ticket` steps as "hit the turn
+  cap". The agent's `steps` must therefore be `{turns}`: a run that finishes
+  on exactly its last allowed step is parked too.
+- `--auto` approves every permission not explicitly denied, so an unattended
+  agent never waits for an answer. `--standalone` gives each agent its own
+  server.
+- The brief tells the implementer to use the `tdd` skill: list this skill
+  pack's `skills/engineering` directory under `skills` in the opencode config,
+  or opencode will not find it.
+- Do the same for `merge_command` and `review_command` (a review needs no
+  `steps`).
 
 `review_command` runs in a detached worktree at the integration tip, with
 its own placeholders: `{spec}` (`#N` on GitHub, the absolute path of
