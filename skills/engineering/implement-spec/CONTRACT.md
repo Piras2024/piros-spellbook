@@ -231,8 +231,13 @@ It needs `spawn_command`, and calls an agent only at the leaves.
    worktree at the integration tip, so it can never move the branch: any
    commit it makes is discarded and reported. Its stdout becomes
    `review.md`, its stderr `review.log`. A failed or timed-out review is
-   reported but does not change the exit code: the work did land. Nothing
-   fixes the findings automatically, so there is no review/fix loop.
+   reported but does not change the exit code: the work did land. With
+   `review_models` naming several models, one review runs per model, one
+   after another, into `review-1.md`, `review-2.md`, ... Different models
+   miss different things; a finding they share is the most likely to be real.
+   Then, if `fix_command` is set and at least one review succeeded, **one fix
+   round** runs (see "Fix round"). It never repeats, so there is no
+   review/fix loop.
 7. **Summarize** into `runs/<run>/summary.md`: result and exit code, tickets
    landed in this run, what needs a human and why, implementers' notes, the
    review's status and path, token usage, quota used (with `quota_command`),
@@ -305,6 +310,10 @@ Read from `.scratch/<slug>/spec-runner.jsonc` first, then
   "merge_command": "",           // spec run: conflict resolver, in the integration worktree
   "review_command": "",          // spec run / spec review: one review, stdout = review.md
   "quota_command": "",           // spec run: prints "label: number" lines, before and after
+  "review_models": "",           // several reviews, one per model ("a, b"); empty: one, review_model
+  "fix_command": "",             // spec run: one fix round after the review(s)
+  "fix_model": "",               // {model} in fix_command; empty: model
+  "test_command": "",            // spec run: checks the fix; a failure rolls it back
   "poll_seconds": 2              // spec run: how often it checks on implementers
 }
 ```
@@ -330,6 +339,32 @@ are substituted as they are, unquoted. Both run under `max_wall_seconds`.
 `spawn_command` must exit 0 only when the implementer finished;
 `merge_command` runs inside the integration worktree with a merge in
 conflict, and must commit the resolution and exit 0.
+
+### Fix round
+
+`fix_command` runs once, after the review(s), in the integration worktree,
+with placeholders `{reviews}` (the successful reviews' absolute paths,
+space-separated), `{review}` (where it writes the consolidated
+`review.md`), `{model}` (`fix_model`, else `model`), `{spec}`, `{base}`,
+`{integration_branch}`, `{integration}`, `{turns}`, and `{wall}`. Which
+findings it applies is up to its prompt; with two reviews the natural rule is
+"only what both reviews report", leaving the rest in `review.md` for a human.
+Also limit it to bugs and missing tests: a review that notes a missing
+feature (a spec gap) is still "agreed", and an unrestricted fixer will
+design and build that feature in the fix round, unreviewed. It must commit
+what it fixes.
+
+The runner keeps the fix only when it is safe: anything left uncommitted is
+removed, and the integration branch goes back to where it was when the fixer
+fails, stops at its turn cap or `max_wall_seconds`, or when `test_command`
+(run afterwards in the integration worktree) fails. Without `test_command`
+the commits stay unchecked. The summary says which happened; a discarded fix
+does not change the exit code. Example (opencode, wrapped here):
+
+```jsonc
+"fix_command": "OPENCODE_CONFIG_CONTENT='...\"steps\":{turns}...' opencode run --standalone --format json --auto --agent spec-fixer -m {model} \"Code reviews of this branch: {reviews}. Write {review}: one list of findings, grouped as found by every review, and found by only one (say which). Then fix only the findings every review reports that are bugs or missing tests: never add a feature or change behaviour the spec leaves open, list those for a human instead. Run the tests and commit. Change nothing else.\"",
+"test_command": "python3 -m unittest",
+```
 
 ### Quota
 
