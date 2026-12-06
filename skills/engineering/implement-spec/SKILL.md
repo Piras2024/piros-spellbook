@@ -48,7 +48,9 @@ tickets need a human: show the user the summary, and after the fixes,
 - Talk to subagents through **context pointers**, never pasted content.
   `spec brief <slug> <id>` prints exactly the pointers an implementer needs
   (ticket, spec, worktree, branch, absolute report path, notes directory,
-  budgets). Never paste file contents, diffs, or test output into prompts or
+  budgets) and the report format, so an implementer never reads CONTRACT.md:
+  everything an agent reads stays in its context and is paid again at every
+  later turn. Never paste file contents, diffs, or test output into prompts or
   into the orchestrator context.
 - Start every subagent with a fresh context window, not a fork of this one.
 - The runner enforces the budgets (report size, turns per ticket; under
