@@ -42,8 +42,11 @@ commands:
   notes <slug>                     implementers' Deviations and Notes, per ticket
   prune <slug>                     remove worktrees of resolved tickets
   spawn <slug> <id>                run spawn_command under a wall-clock cap
-  run <slug> [--parallel N]        drive the whole graph without an orchestrator:
-                                   claim, spawn, integrate, park what needs a human
+  run <slug> [--parallel N] [--no-review]
+                                   drive the whole graph without an orchestrator:
+                                   claim, spawn, integrate, park what needs a human,
+                                   then review_command once if every ticket landed
+  review <slug>                    run review_command on the integration branch
   reset <slug> <id>                put a claimed ticket back to ready-for-agent,
                                    deleting its branch, worktree and report
 
@@ -526,6 +529,45 @@ fill_template() { # fill_template TEMPLATE KEY -> template with the ticket's pla
 
 forget() { rm -f "$TMPC"/view.* "$TMPC"/keys*; } # drop cached GitHub reads
 
+spec_ref() { # the spec, as a pointer an agent can follow
+  if [[ "$TRACKER" == github ]]; then printf '#%s' "$PARENT"; else printf '%s' "$FEAT_DIR/spec.md"; fi
+}
+
+# run_review OUTDIR: run review_command once on the integration branch tip, in
+# a throwaway detached worktree so the review can never move the branch.
+# Its stdout becomes OUTDIR/review.md, stderr OUTDIR/review.log. Prints one
+# status line; returns 0 when the review ran and exited 0.
+run_review() {
+  local out="$1" cmd tip wt c after
+  REVIEW_CMD="$(cfg review_command "")"
+  if [[ -z "$REVIEW_CMD" ]]; then printf 'not configured (set review_command)'; return 1; fi
+  git show-ref --verify --quiet "refs/heads/$INT_BRANCH" || { printf 'skipped: no %s branch' "$INT_BRANCH"; return 1; }
+  mkdir -p "$out"
+  tip="$(git rev-parse "$INT_BRANCH")"
+  wt="$out/review-worktree"
+  git worktree add --detach "$wt" "$tip" >/dev/null 2>&1 || { printf 'failed: cannot add a review worktree'; return 1; }
+  cmd="$REVIEW_CMD"
+  cmd="${cmd//\{spec\}/$(spec_ref)}"
+  cmd="${cmd//\{base\}/$MAIN_BRANCH}"
+  cmd="${cmd//\{integration_branch\}/$INT_BRANCH}"
+  cmd="${cmd//\{integration\}/$wt}"
+  cmd="${cmd//\{review\}/$out/review.md}"
+  cmd="${cmd//\{wall\}/$MAX_WALL}"
+  if run_capped_in "$wt" "$MAX_WALL" "$cmd" > "$out/review.md" 2> "$out/review.log"; then c=0; else c=$?; fi
+  after="$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)"
+  git worktree remove --force "$wt" >/dev/null 2>&1 || true
+  git worktree prune
+  local extra=""
+  if [[ "$after" != "$tip" ]]; then extra="; it made commits, which were discarded (a review must not change code)"; fi
+  if [[ "$(git rev-parse "$INT_BRANCH")" != "$tip" ]]; then extra="$extra; WARNING: $INT_BRANCH moved during the review"; fi
+  if (( c == 0 )); then
+    printf 'done: %s%s' "$out/review.md" "$extra"; return 0
+  elif (( c == 124 )); then
+    printf 'failed: hit max_wall_seconds=%s (partial output: %s, log: %s)%s' "$MAX_WALL" "$out/review.md" "$out/review.log" "$extra"; return 1
+  fi
+  printf 'failed: review_command exited %s (output: %s, log: %s)%s' "$c" "$out/review.md" "$out/review.log" "$extra"; return 1
+}
+
 # --- commands -------------------------------------------------------------
 
 KEYS_FILE="$TMPC/keys.list"
@@ -735,11 +777,14 @@ EOF
     ;;
 
   run)
-    par="$(cfg max_parallel 2)"
-    if [[ $# -ge 1 ]]; then
-      [[ "$1" == "--parallel" && $# -ge 2 ]] || usage
-      par="$2"
-    fi
+    par="$(cfg max_parallel 2)"; do_review=1
+    while [[ $# -ge 1 ]]; do
+      case "$1" in
+        --parallel) [[ $# -ge 2 ]] || usage; par="$2"; shift 2 ;;
+        --no-review) do_review=0; shift ;;
+        *) usage ;;
+      esac
+    done
     [[ "$par" =~ ^[1-9][0-9]*$ ]] || die "--parallel / max_parallel must be a positive whole number, got '$par'"
     [[ -n "$SPAWN_CMD" ]] || die "spec run needs spawn_command in $REPO_CONFIG (see CONTRACT.md, Config)"
     POLL="$(cfg poll_seconds 2)"
@@ -773,6 +818,7 @@ EOF
 
     ev() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$EVENTS"; }
     touched=""     # keys landed or parked in this run, for the notes summary
+    landed=""      # keys landed in this run
     park() { parked="$parked$1"$'\t'"$2"$'\n'; touched="$touched $1"; ev "parked $1: $2"; }
     sub() { "$BASH" "$SELF" "$@"; } # fresh runner process: no stale cache
 
@@ -795,7 +841,7 @@ EOF
         fi
       fi
       case "$c" in
-        0) resolved_n=$((resolved_n + 1)); touched="$touched $key"; ev "resolved $key" ;;
+        0) resolved_n=$((resolved_n + 1)); touched="$touched $key"; landed="$landed $key"; ev "resolved $key" ;;
         2) abort_merge; park "$key" "merge conflict with the integration branch (set merge_command, or resolve by hand)" ;;
         3) park "$key" "report rejected: $(printf '%s' "$out" | tail -n 1 | sed 's/^spec: //')" ;;
         *) park "$key" "integrate failed (exit $c): $(printf '%s' "$out" | tail -n 1 | sed 's/^spec: //')" ;;
@@ -870,7 +916,7 @@ EOF
         esac
         [[ -s "$RUN_DIR/warnings.log" ]] && grep -q "$k" "$RUN_DIR/warnings.log" && reason="invalid edge: $(grep -m1 "$k" "$RUN_DIR/warnings.log" | sed 's/^spec: //')"
       fi
-      summary="$summary  $k  $reason"$'\n'
+      summary="$summary  $(label_of "$k")  $reason"$'\n'
     done <<< "$(keys)"
 
     ev "done: $resolved_n resolved in this run, $not_done not resolved"
@@ -879,12 +925,71 @@ EOF
       info "notes from implementers (read these before merging):"
       printf '%s\n' "$run_notes" | tee -a "$EVENTS"
     fi
+
+    # One review, only when the whole graph landed: reviewing a half-built
+    # spec reads every missing ticket as a defect.
+    if (( not_done > 0 )); then
+      review_status="skipped: not every ticket is resolved"
+    elif (( do_review == 0 )); then
+      review_status="skipped: --no-review"
+    elif [[ -z "$(cfg review_command "")" ]]; then
+      review_status="not configured (set review_command)"
+    else
+      ev "reviewing $INT_BRANCH"
+      if review_status="$(run_review "$RUN_DIR")"; then :; else info "review: $review_status" >&2; fi
+    fi
+    ev "review: $review_status"
+
+    SUMMARY="$RUN_DIR/summary.md"
+    {
+      printf '# spec run: %s\n\n' "$slug"
+      printf -- '- Finished: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+      if [[ "$TRACKER" == github ]]; then printf -- '- Tracker: github, spec issue #%s\n' "$PARENT"; else printf -- '- Tracker: local, %s\n' "$FEAT_DIR"; fi
+      printf -- '- Integration branch: `%s`\n' "$INT_BRANCH"
+      if (( not_done > 0 )); then
+        printf -- '- Result: **%s ticket(s) need a human** (exit 4); %s resolved in this run\n' "$not_done" "$resolved_n"
+      else
+        printf -- '- Result: **every ticket is resolved** (exit 0); %s resolved in this run\n' "$resolved_n"
+      fi
+      printf -- '- Events: `%s`\n' "$EVENTS"
+      printf '\n## Landed in this run\n\n'
+      if [[ -n "${landed// /}" ]]; then
+        for k in $landed; do printf -- '- %s %s\n' "$(label_of "$k")" "$(title_of "$k")"; done
+      else
+        printf -- '- (none)\n'
+      fi
+      if (( not_done > 0 )); then
+        printf '\n## Needs a human\n\n'
+        printf '%s' "$summary" | sed -E 's/^  ([^ ]+)  /- \1: /'
+        printf '\nFix those, `spec reset %s <id>` where a ticket is parked, then rerun `spec run %s`.\n' "$slug" "$slug"
+      fi
+      if [[ -n "$run_notes" ]]; then
+        printf '\n## Notes from implementers\n\n'
+        printf '%s\n' "$run_notes" | sed -E 's/^  ([^ ]+)  /- \1 /'
+      fi
+      printf '\n## Review\n\n- %s\n' "$review_status"
+      printf '\n## Next\n\n'
+      if (( not_done > 0 )); then
+        printf -- '- Resolve the tickets above, then rerun `spec run %s`.\n' "$slug"
+      else
+        printf -- '- Read the notes and the review, fix what matters, then open the PR with `spec pr-body %s` as its body.\n' "$slug"
+      fi
+    } > "$SUMMARY"
+
     if (( not_done > 0 )); then
       info "needs a human:"; printf '%s' "$summary"
       info "fix those, spec reset $slug <id> where a ticket is parked, then rerun: spec run $slug"
+      info "summary: $SUMMARY"
       exit 4
     fi
-    info "every ticket is resolved on $INT_BRANCH. Next: review the branch, then spec pr-body $slug"
+    info "review: $review_status"
+    info "every ticket is resolved on $INT_BRANCH. Next: read the notes and the review, then spec pr-body $slug"
+    info "summary: $SUMMARY"
+    ;;
+
+  review)
+    out="$FEAT_DIR/runs/$(date +%Y%m%d-%H%M%S)-$$-review"
+    if st="$(run_review "$out")"; then info "review: $st"; else die "review: $st"; fi
     ;;
 
   *)

@@ -28,7 +28,15 @@
   // must commit the resolution. Empty: conflicts are parked for a human.
   // Example:
   // "merge_command": "claude -p \"Resolve the merge conflict in this repo, run the tests, commit\" --permission-mode acceptEdits",
+  // review_command runs once after a run where every ticket landed (and on
+  // `spec review`), in a throwaway worktree at the integration tip; its stdout
+  // becomes runs/<run>/review.md. Placeholders: {spec} {base}
+  // {integration_branch} {integration} {review} {wall}. Quote them: GitHub
+  // values start with "#", a shell comment when unquoted.
+  // Example:
+  // "review_command": "claude -p \"/code-review since {base}, against the spec {spec}. Print the findings; change nothing.\" --permission-mode plan",
   "max_parallel": 2,
   "merge_command": "",
+  "review_command": "",
   "poll_seconds": 2
 }

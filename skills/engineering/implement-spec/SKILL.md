@@ -28,9 +28,12 @@ without an orchestrating agent (overnight, AFK, or simply cheaper),
 `spec run <slug> [--parallel N]` does all of step 3 deterministically: it
 claims, spawns, integrates, recomputes the frontier, and parks anything that
 needs judgment instead of deciding it. It ends by printing the implementers'
-notes. Exit 0 means every ticket landed: go straight to step 4. Exit 4 means some tickets need a human: show the user its
-list, and after the fixes, `spec reset` the parked tickets and rerun. See
-CONTRACT.md, "`spec run`".
+notes, runs `review_command` once if every ticket landed, and writes
+everything to `runs/<run>/summary.md` (its path is the last line printed).
+Exit 0 means every ticket landed: go to step 4, starting from the summary's
+notes and `review.md` instead of running a second review. Exit 4 means some
+tickets need a human: show the user the summary, and after the fixes,
+`spec reset` the parked tickets and rerun. See CONTRACT.md, "`spec run`".
 
 ## Ground rules
 
