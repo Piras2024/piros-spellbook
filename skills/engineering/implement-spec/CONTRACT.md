@@ -349,7 +349,10 @@ space-separated), `{review}` (where it writes the consolidated
 `{integration_branch}`, `{integration}`, `{turns}`, and `{wall}`. Which
 findings it applies is up to its prompt; with two reviews the natural rule is
 "only what both reviews report", leaving the rest in `review.md` for a human.
-It must commit what it fixes.
+Also limit it to bugs and missing tests: a review that notes a missing
+feature (a spec gap) is still "agreed", and an unrestricted fixer will
+design and build that feature in the fix round, unreviewed. It must commit
+what it fixes.
 
 The runner keeps the fix only when it is safe: anything left uncommitted is
 removed, and the integration branch goes back to where it was when the fixer
@@ -359,7 +362,7 @@ the commits stay unchecked. The summary says which happened; a discarded fix
 does not change the exit code. Example (opencode, wrapped here):
 
 ```jsonc
-"fix_command": "OPENCODE_CONFIG_CONTENT='...\"steps\":{turns}...' opencode run --standalone --format json --auto --agent spec-fixer -m {model} \"Code reviews of this branch: {reviews}. Write {review}: one list of findings, grouped as found by every review, and found by only one (say which). Then fix only the findings every review reports, run the tests, and commit. Change nothing else.\"",
+"fix_command": "OPENCODE_CONFIG_CONTENT='...\"steps\":{turns}...' opencode run --standalone --format json --auto --agent spec-fixer -m {model} \"Code reviews of this branch: {reviews}. Write {review}: one list of findings, grouped as found by every review, and found by only one (say which). Then fix only the findings every review reports that are bugs or missing tests: never add a feature or change behaviour the spec leaves open, list those for a human instead. Run the tests and commit. Change nothing else.\"",
 "test_command": "python3 -m unittest",
 ```
 
