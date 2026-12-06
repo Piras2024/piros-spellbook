@@ -7,6 +7,11 @@
 #   fake-agent review SPEC BASE INTEGRATION-BRANCH [MODEL]
 # With $FAKE_MODEL_LOG set, each call appends "ROLE MODEL" there.
 #   fake-agent quota        (a quota_command: "label: value" lines)
+#   fake-agent fix INTEGRATION-WORKTREE REVIEW-OUT MODEL REVIEW-FILE...
+#     writes REVIEW-OUT naming the reviews it read, then per $FAKE_FIX_MODE:
+#     ok (default) commits fixed.txt; break commits broken.txt (the tests'
+#     test_command fails on it); fail commits fixed.txt and exits 5; junk
+#     commits fixed.txt and leaves an untracked junk.txt; none commits nothing.
 #
 # What each ticket does comes from $FAKE_AGENT_PLAN, lines "ID MODE"
 # (default mode: ok):
@@ -131,6 +136,7 @@ case "$1" in
     echo "HEAD=$(git rev-parse HEAD)"
     echo "FILES=$(git ls-files | grep -c '^t-' || true)"
     echo "- finding: rename t-01.txt"
+    [[ -n "${5:-}" ]] && echo "MODEL=$5"
     echo "review stderr line" >&2
     [[ "${FAKE_AGENT_REVIEW_FAIL:-}" == 1 ]] && exit 3
     if [[ "${FAKE_AGENT_REVIEW_COMMIT:-}" == 1 ]]; then
@@ -138,8 +144,22 @@ case "$1" in
     fi
     if [[ -n "${FAKE_AGENT_JSON:-}" ]]; then
       exec 1>&3
-      emit_json 9 '# Findings\n\n- \"quoted\" finding one\n- finding two'
+      emit_json 9 '# Findings\n\n- \"quoted\" finding one\n- finding two'"${5:+\\nMODEL=$5}"
     fi
+    ;;
+  fix)
+    wt="$2" out="$3" model="$4"; shift 4
+    [[ -n "${FAKE_MODEL_LOG:-}" ]] && printf 'fix %s\n' "$model" >> "$FAKE_MODEL_LOG"
+    { echo "# Consolidated review"; printf 'from:'; for r in "$@"; do printf ' %s' "${r##*/}"; done; echo; } > "$out"
+    cd "$wt"
+    mode="${FAKE_FIX_MODE:-ok}"
+    case "$mode" in
+      ok|fail|junk) echo fixed > fixed.txt && git add fixed.txt && git commit -qm "fix: agreed findings" ;;
+      break) echo broken > broken.txt && git add broken.txt && git commit -qm "fix: oops" ;;
+    esac
+    [[ "$mode" == junk ]] && echo junk > junk.txt
+    emit_json 8 'fixed'
+    if [[ "$mode" == fail ]]; then exit 5; fi
     ;;
   quota)
     # Each call uses 0.5 points more of both quotas; state in $FAKE_QUOTA_STATE.
