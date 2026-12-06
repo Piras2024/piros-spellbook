@@ -171,6 +171,11 @@ spec status feat
 check "status works from inside a ticket worktree (bug 4)" 'code_is 0 && out_has "01-a"'
 spec brief feat 01
 check "brief gives absolute paths in the main checkout" 'out_has "report:    $WORK/local5/.scratch/feat/reports/01-a-report.md" && out_has "worktree:  $WORK/local5/.spec-worktrees/feat/01-a"'
+check "brief carries the report format itself, so no implementer reads CONTRACT.md" '! out_has "contract:" && ! out_has "CONTRACT.md" && out_has "Ticket:" && out_has "Files:" && out_has "Tests:" && out_has "Turns:" && out_has "Deviations:" && out_has "Notes:"'
+# A report written by filling in the brief's own format lines must validate.
+printf '%s\n' "$OUT" | sed -n '/^report format:/,/^[a-z]*:  /p' | grep -E '^ +[A-Z][a-z]+:' | sed -E 's/^ +//; s/<[^>]*>/x/g; s/^Turns: .*/Turns: 5/' > "$WORK/brief-report.md"
+spec accept feat 01 "$WORK/brief-report.md"
+check "a report filled in from the brief's format validates" 'code_is 0 && [[ "$(wc -l < "$WORK/brief-report.md" | tr -d " ")" -ge 5 ]]'
 cd "$WORK/local5"
 
 # ==========================================================================
@@ -829,7 +834,7 @@ EOF
 unset FAKE_AGENT_PLAN; FAKE_AGENT_LOG="" spec run feat
 check "run drives a GitHub chain to the end" 'code_is 0 && [[ "$(labels_of 31),$(labels_of 32),$(labels_of 33)" == "resolved,resolved,resolved" ]]'
 check "each GitHub ticket got its report comment" '(for n in 31 32 33; do [[ -f "$FAKE_GH_STATE/comments/$n.md" ]] || exit 1; done)'
-check "brief tells implementers about Notes:" 'spec brief feat 31; out_has "Notes: line"'
+check "brief tells implementers about Notes:" 'spec brief feat 31; out_has "Notes: <None, or what a reviewer should know"'
 check "GitHub review gets the spec issue as {spec}, summary uses #N" 'grep -q "for spec #30" .scratch/feat/runs/*/review.md && grep -q "^- #31 A$" .scratch/feat/runs/*/summary.md'
 check "issues stay open for the PR to close" '[[ "$(jq -r "[.[] | select(.number > 30) | .state] | unique | join(\",\")" "$FAKE_GH_STATE/issues.json")" == OPEN ]]'
 

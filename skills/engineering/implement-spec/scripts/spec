@@ -920,13 +920,17 @@ worktree:  $(wt_for "$key")
 branch:    $(branch_for "$key")
 report:    $(report_for "$key")
 notes:     $NOTES_DIR/
-contract:  $CONTRACT
 budget:    at most $MAX_TURNS turns; report at most $MAX_LINES lines
+report format: write exactly these lines to the report path above
+           Ticket: $(num_of "$key")
+           Files: <the files you changed, comma-separated>
+           Tests: <the test result, e.g. "14 passed (python -m unittest)">
+           Turns: <about how many turns you took>
+           Deviations: <None, or how the work departs from the ticket>
+           Notes: <None, or what a reviewer should know: a doubt about the
+           ticket or spec, a surprising result, a follow-up>
 rules:     work and commit only in the worktree; build the ticket test-first
-           (tdd skill); write the report at the absolute path above, in the
-           contract's format; never touch the ticket's status. Anything a
-           reviewer should know (a doubt about the ticket or spec, a
-           surprising result, a follow-up) goes on the report's Notes: line.
+           (tdd skill); never touch the ticket's status.
 EOF
     ;;
 

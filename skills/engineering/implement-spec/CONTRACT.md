@@ -183,7 +183,7 @@ issue number, with or without `#` (GitHub).
 | `spec init <slug> [--github-parent N]` | create `integration/<slug>` from `main_branch`; GitHub: record the spec issue, create the `claimed` and `resolved` labels |
 | `spec frontier <slug>`          | ids of tickets that are `ready-for-agent` with every blocker `resolved` |
 | `spec claim <slug> <id>`        | set `claimed`, create branch `<branch_prefix><slug>/<NN>` and its worktree off the integration tip |
-| `spec brief <slug> <id>`        | print the implementer's context pointers and budgets                    |
+| `spec brief <slug> <id>`        | print the implementer's context pointers, budgets, and report format    |
 | `spec integrate <slug> <id>`    | validate the report, merge into integration (no-ff), set `resolved`; GitHub: post the report as a comment. Exit 2 = conflict: resolve in the integration worktree, commit, rerun. Exit 3 = report rejected |
 | `spec accept <slug> <id> [r]`   | validate a report only (no merge, no status change)                     |
 | `spec status <slug>`            | ticket table from the tracker: the recovery point after any crash or compaction |
