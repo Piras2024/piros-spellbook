@@ -489,6 +489,9 @@ check "terminal prints the run total" 'out_has "tokens: \$2.20 across 5 agent ru
 check "summary.md has the token table with a total row" 'grep -q "^## Token usage" "$rundir/summary.md" && grep -q "| implementer | 03-c | 3 | 30 | 3.0k | 6.0k | 300 | \$0.30 | 3s |" "$rundir/summary.md" && grep -q "| \*\*total\*\* | 5 agent run(s) | 22 | 220 | 22.0k | 44.0k | 2.2k | \*\*\$2.20\*\* | 22s |" "$rundir/summary.md"'
 check "events show cost and turns per implementer" 'events feat | grep -q "finished 03-c (\$0.30, 3 turns)"'
 check "a JSON review becomes readable review.md, raw kept in review.json" 'grep -qxF -- "- \"quoted\" finding one" "$rundir/review.md" && grep -q "\"type\":\"result\"" "$rundir/review.json"'
+FAKE_AGENT_JSON=1 FAKE_AGENT_JSON_SLASH=1 spec review feat
+rtsv="$(ls -d .scratch/feat/runs/*-review/ | tail -n1)usage.tsv"
+check "a slash-command session (zeros in usage) is read from modelUsage" 'code_is 0 && grep -qxF "$(printf "reviewer\t-\t0\t90\t9000\t18000\t900\t0.90\t9")" "$rtsv"'
 spec review feat
 check "spec review reports its own tokens" 'FAKE_AGENT_JSON=1 spec review feat; code_is 0 && out_has "tokens: \$0.90 across 1 agent run(s)"'
 
