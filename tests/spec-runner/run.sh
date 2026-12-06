@@ -414,6 +414,54 @@ printf 'Ticket: x\nFiles: x\nTests: x\nTurns: 3\nDeviations: None\nNotes: check 
 spec accept feat 01 "$r"
 check "a six-field report with Notes: validates" 'code_is 0'
 
+case_name="run-summary-and-review"
+new_repo run10
+ticket feat 01-a "None"
+ticket feat 02-b "01"
+run_config feat 2 '  "review_command": "'"$AGENT"' review {spec} {base} {integration_branch}",'
+plan "01 notes"
+FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | grep -v review | tail -n1)"; rundir="${rundir%/}"
+check "a full run reviews once and prints both paths" 'code_is 0 && out_has "review: done: $WORK/run10/$rundir/review.md" && out_has "summary: $WORK/run10/$rundir/summary.md"'
+check "review.md is the review_command's stdout, stderr kept apart" 'grep -q "^# Review of integration/feat against main for spec $WORK/run10/.scratch/feat/spec.md" "$rundir/review.md" && grep -q "review stderr line" "$rundir/review.log" && ! grep -q "stderr" "$rundir/review.md"'
+check "the review saw the integration tip with every ticket" 'grep -qx "HEAD=$(git rev-parse integration/feat)" "$rundir/review.md" && grep -qx "FILES=2" "$rundir/review.md"'
+check "the review worktree is cleaned up" '[[ ! -d "$rundir/review-worktree" ]] && ! git worktree list | grep -q review-worktree'
+check "summary.md has result, landed tickets, notes and review" 'grep -q "every ticket is resolved\*\* (exit 0); 2 resolved" "$rundir/summary.md" && grep -q "^- 01-a a$" "$rundir/summary.md" && grep -q "^- 01-a note: NOTE-01" "$rundir/summary.md" && grep -q "^- done: .*review.md" "$rundir/summary.md"'
+check "summary.md tells you what is next" 'grep -q "spec pr-body feat" "$rundir/summary.md"'
+spec review feat
+check "spec review runs it on demand" 'code_is 0 && out_has "review: done:" && out_has "-review/review.md"'
+
+case_name="run-review-skips-and-failures"
+new_repo run11
+ticket feat 01-a "None"
+ticket feat 02-b "None"
+run_config feat 2 '  "review_command": "'"$AGENT"' review {spec} {base} {integration_branch}",'
+plan "02 fail"
+FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "no review when tickets need a human" 'code_is 4 && [[ ! -f "$rundir/review.md" ]] && grep -q "skipped: not every ticket is resolved" "$rundir/summary.md"'
+check "summary.md lists what needs a human, like the terminal" 'out_has "summary: " && grep -q "^- 02-b: implementer exited 7" "$rundir/summary.md" && grep -q "need a human\*\* (exit 4); 1 resolved" "$rundir/summary.md" && grep -q "spec reset feat <id>" "$rundir/summary.md"'
+spec reset feat 02; plan
+FAKE_AGENT_LOG="" spec run feat --no-review
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "--no-review skips it" 'code_is 0 && grep -q "skipped: --no-review" "$rundir/summary.md" && [[ ! -f "$rundir/review.md" ]]'
+FAKE_AGENT_REVIEW_FAIL=1 spec review feat
+check "a failing review_command is reported with its exit code" 'code_is 1 && err_has "review_command exited 3"'
+FAKE_AGENT_REVIEW_COMMIT=1 spec review feat
+tip="$(git rev-parse integration/feat)"
+check "a review that commits is discarded, branch untouched" 'code_is 0 && out_has "made commits, which were discarded" && ! git cat-file -e integration/feat:sneaky.txt 2>/dev/null'
+
+case_name="run-review-not-configured"
+new_repo run12
+ticket feat 01-a "None"
+run_config feat 1
+plan
+FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "without review_command the run still finishes, and says so" 'code_is 0 && out_has "review: not configured" && grep -q "not configured (set review_command)" "$rundir/summary.md"'
+spec review feat
+check "spec review without review_command fails clearly" 'code_is 1 && err_has "set review_command"'
+
 case_name="run-guards"
 new_repo run7
 ticket feat 01-a "None"
@@ -531,10 +579,18 @@ cat > .scratch/spec-runner.jsonc <<EOF
   "spawn_command": "$AGENT implement {id} {worktree} {report}"
 }
 EOF
+cat > .scratch/spec-runner.jsonc <<EOF
+{
+  "poll_seconds": 0.2,
+  "spawn_command": "$AGENT implement {id} {worktree} {report}",
+  "review_command": "$AGENT review \\"{spec}\\" {base} {integration_branch}"
+}
+EOF
 unset FAKE_AGENT_PLAN; FAKE_AGENT_LOG="" spec run feat
 check "run drives a GitHub chain to the end" 'code_is 0 && [[ "$(labels_of 31),$(labels_of 32),$(labels_of 33)" == "resolved,resolved,resolved" ]]'
 check "each GitHub ticket got its report comment" '(for n in 31 32 33; do [[ -f "$FAKE_GH_STATE/comments/$n.md" ]] || exit 1; done)'
 check "brief tells implementers about Notes:" 'spec brief feat 31; out_has "Notes: line"'
+check "GitHub review gets the spec issue as {spec}, summary uses #N" 'grep -q "for spec #30" .scratch/feat/runs/*/review.md && grep -q "^- #31 A$" .scratch/feat/runs/*/summary.md'
 check "issues stay open for the PR to close" '[[ "$(jq -r "[.[] | select(.number > 30) | .state] | unique | join(\",\")" "$FAKE_GH_STATE/issues.json")" == OPEN ]]'
 
 # ==========================================================================

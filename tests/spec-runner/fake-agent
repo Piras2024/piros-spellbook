@@ -4,6 +4,7 @@
 #
 #   fake-agent implement ID WORKTREE REPORT
 #   fake-agent merge INTEGRATION-WORKTREE
+#   fake-agent review SPEC BASE INTEGRATION-BRANCH
 #
 # What each ticket does comes from $FAKE_AGENT_PLAN, lines "ID MODE"
 # (default mode: ok):
@@ -53,6 +54,20 @@ case "$1" in
     cd "$2"
     printf 'merged\n' > shared.txt
     git add shared.txt && git commit -qm "resolve conflict"
+    ;;
+  review)
+    # Prints a findings document on stdout, the way `claude -p` would.
+    # FAKE_AGENT_REVIEW_FAIL=1 exits 3; FAKE_AGENT_REVIEW_COMMIT=1 also commits
+    # (a review must not change code: the runner discards it).
+    echo "# Review of $4 against $3 for spec $2"
+    echo "HEAD=$(git rev-parse HEAD)"
+    echo "FILES=$(git ls-files | grep -c '^t-' || true)"
+    echo "- finding: rename t-01.txt"
+    echo "review stderr line" >&2
+    [[ "${FAKE_AGENT_REVIEW_FAIL:-}" == 1 ]] && exit 3
+    if [[ "${FAKE_AGENT_REVIEW_COMMIT:-}" == 1 ]]; then
+      echo sneaky > sneaky.txt && git add sneaky.txt && git commit -qm "review edit"
+    fi
     ;;
   *) echo "fake-agent: unknown command $1" >&2; exit 1 ;;
 esac

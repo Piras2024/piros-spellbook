@@ -37,8 +37,10 @@ The GitHub tracker needs the `gh` CLI, installed and authenticated.
     spec.md                    local tracker: the spec (prose, never parsed)
     issues/<NN>-<name>.md      local tracker: one ticket per file, from 01
     reports/<key>-report.md    implementer reports, both trackers
-    runs/<time>-<pid>/         `spec run`: events.log, one log per implementer,
+    runs/<time>-<pid>/         `spec run`: summary.md (the run's result), events.log,
+                               review.md and review.log, one log per implementer,
                                integrate and merge logs
+    runs/<time>-<pid>-review/  `spec review`: review.md and review.log
     spec-runner.jsonc          optional feature config, overrides the repo's
 ```
 
@@ -161,7 +163,8 @@ issue number, with or without `#` (GitHub).
 | `spec notes <slug>`             | every non-`None` `Deviations:` and `Notes:` line, per ticket            |
 | `spec prune <slug>`             | remove worktrees of resolved tickets, and the integration worktree when nothing is claimed |
 | `spec spawn <slug> <id>`        | run `spawn_command` for a claimed ticket under `max_wall_seconds`       |
-| `spec run <slug> [--parallel N]` | drive the whole graph with no orchestrator (see below)                 |
+| `spec run <slug> [--parallel N] [--no-review]` | drive the whole graph with no orchestrator (see below) |
+| `spec review <slug>`            | run `review_command` once on the integration branch tip, now           |
 | `spec reset <slug> <id>`        | put a claimed ticket back to `ready-for-agent`; deletes its branch, worktree, and report |
 
 Exit codes: 0 ok, 1 usage or state error, 2 merge conflict, 3 report
@@ -193,6 +196,18 @@ It needs `spawn_command`, and calls an agent only at the leaves.
    one line per unresolved ticket and why: parked (with the reason), never
    reached (a blocker did not land), an invalid edge, or a triage status only
    a human can change.
+6. **Review**, once, only when every ticket is `resolved` (a half-built spec
+   reads every missing ticket as a defect), unless `--no-review` is given or
+   no `review_command` is set. The review runs in a throwaway detached
+   worktree at the integration tip, so it can never move the branch: any
+   commit it makes is discarded and reported. Its stdout becomes
+   `review.md`, its stderr `review.log`. A failed or timed-out review is
+   reported but does not change the exit code: the work did land. Nothing
+   fixes the findings automatically, so there is no review/fix loop.
+7. **Summarize** into `runs/<run>/summary.md`: result and exit code, tickets
+   landed in this run, what needs a human and why, implementers' notes, the
+   review's status and path, and the next step. Its path is the last line
+   printed, so an unattended run loses nothing when its terminal is gone.
 
 After exit 4: fix the cause, `spec reset` each parked ticket you want retried
 (or write its report by hand to keep its work), and rerun `spec run`. One run
@@ -200,8 +215,8 @@ per feature at a time (a lock in `runs/.lock`; a lock left by a dead process
 is taken over). `TERM` or `INT` stops the implementers and exits 130; their
 tickets stay `claimed` for the next run to resume or park.
 
-`spec run` does not review the integration branch or open the PR. Those stay
-with you (or the orchestrator): run the review, then `spec pr-body`.
+`spec run` does not fix review findings or open the PR. Those stay with you
+(or the orchestrator): act on the review, then `spec pr-body`.
 
 The runner touches git refs, its worktrees, `.scratch/<slug>/`, and on
 GitHub the run's labels and comments. It never touches the user's current
@@ -227,6 +242,7 @@ Read from `.scratch/<slug>/spec-runner.jsonc` first, then
   "spawn_command": "",
   "max_parallel": 2,             // spec run: implementers at once
   "merge_command": "",           // spec run: conflict resolver, in the integration worktree
+  "review_command": "",          // spec run / spec review: one review, stdout = review.md
   "poll_seconds": 2              // spec run: how often it checks on implementers
 }
 ```
@@ -240,7 +256,17 @@ One key per line. Comments start with `//`, so no value may contain `//`.
 are substituted as they are, unquoted. Both run under `max_wall_seconds`.
 `spawn_command` must exit 0 only when the implementer finished;
 `merge_command` runs inside the integration worktree with a merge in
-conflict, and must commit the resolution and exit 0. Leave `spawn_command`
+conflict, and must commit the resolution and exit 0.
+
+`review_command` runs in a detached worktree at the integration tip, with
+its own placeholders: `{spec}` (`#N` on GitHub, the absolute path of
+`spec.md` locally), `{base}` (`main_branch`), `{integration_branch}`,
+`{integration}` (the review worktree), `{review}` (where its stdout is
+saved), and `{wall}`. It should print its findings on stdout and exit 0.
+
+Quote every placeholder in a template (`\"{spec}\"` inside the JSON
+string): GitHub values start with `#`, which begins a shell comment when
+unquoted and silently drops the rest of the command. Leave `spawn_command`
 empty to spawn subagents with the agent tooling instead (then `spec run` is
 unavailable).
 
