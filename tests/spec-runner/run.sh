@@ -563,6 +563,29 @@ check "every implementer, the merger and the reviewer ran" 'code_is 0 && [[ "$(l
 check "no agent received anything on stdin" '[[ -z "$(cat "$FAKE_AGENT_STDIN_DIR"/*)" ]]'
 unset FAKE_AGENT_STDIN_DIR
 
+case_name="run-opencode"
+# opencode run --format json prints step events, no result line, and exits 0
+# at its step cap. The runner reads usage, measured turns and the cap from it.
+new_repo run17
+ticket feat 01-a "None"
+ticket feat 02-b "None"
+run_config feat 2 '  "max_turns_per_ticket": 5,'
+plan "01 capped" "02 noturns"
+FAKE_AGENT_JSON=opencode FAKE_CAP=5 FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "opencode: a run that used every allowed step is parked as the turn cap, though it exited 0" 'code_is 4 && events feat | grep -q "parked 01-a: implementer hit the turn cap after 5 turns (max_turns_per_ticket=5): split the ticket"'
+check "opencode: usage sums step_finish tokens (reasoning counts as output), not tool output" 'grep -qxF "$(printf "implementer\t02-b\t2\t400\t20\t200\t44\t0.004\t2")" "$rundir/usage.tsv"'
+check "opencode: measured steps stand in for Turns:, so a report without it lands" 'events feat | grep -q "finished 02-b (\$0.00, 2 turns)" && events feat | grep -q "resolved 02-b"'
+new_repo run17b
+ticket feat 01-a "None"
+plan
+run_config feat 1 '  "review_command": "'"$AGENT"' review \"{spec}\" {base} {integration_branch}",'
+FAKE_AGENT_JSON=opencode FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "opencode: review.md is the last step's text, the raw events kept in review.json" 'code_is 0 && grep -qxF -- "- \"quoted\" finding one" "$rundir/review.md" && grep -q "\"type\":\"step_finish\"" "$rundir/review.json"'
+check "opencode: the reviewer gets a usage row" 'grep -q "$(printf "^reviewer\t-\t9\t")" "$rundir/usage.tsv"'
+unset FAKE_AGENT_PLAN
+
 case_name="run-guards"
 new_repo run7
 ticket feat 01-a "None"

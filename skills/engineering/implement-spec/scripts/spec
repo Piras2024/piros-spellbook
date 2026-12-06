@@ -550,6 +550,41 @@ spec_ref() { # the spec, as a pointer an agent can follow
 # escaped, so `"key":` can only match a real key. No jq or python needed.
 claude_result_line() { grep -E '^[{].*"type":[[:space:]]*"result"' "$1" 2>/dev/null | tail -n 1 || true; }
 
+# `opencode run --format json` prints one event per line and no result line:
+# each model call ends with a step_finish event carrying its tokens and cost.
+# opencode_result_line builds the equivalent Claude-shaped result line, so the
+# rest of the runner reads one format. Only step_finish lines are summed: tool
+# output lives on other lines, so a "tokens"-like string there never counts.
+# At its step cap (the agent's "steps") opencode makes a last tool-less call
+# and exits 0, so reaching max_turns_per_ticket steps is reported as
+# error_max_turns. That needs the agent's steps set to {turns}.
+opencode_result_line() { # opencode_result_line LOGFILE -> result line, or nothing
+  grep -qE '^[{]"type":[[:space:]]*"step_finish"' "$1" 2>/dev/null || return 0
+  nawk -v cap="$MAX_TURNS" '
+    function num(key,   r) {
+      if (!match($0, "\"" key "\":[[:space:]]*[0-9][0-9.eE+-]*")) return 0
+      r = substr($0, RSTART, RLENGTH); sub(/^[^:]*:[[:space:]]*/, "", r); return r + 0
+    }
+    /^[{]"type":[[:space:]]*"/ {
+      t = num("timestamp"); if (t > 0) { if (!first) first = t; last = t }
+    }
+    /^[{]"type":[[:space:]]*"error"/ { err = 1 }
+    /^[{]"type":[[:space:]]*"step_finish"/ {
+      n++; in_ += num("input"); out += num("output") + num("reasoning")
+      cr += num("read"); cw += num("write"); cost += num("cost")
+    }
+    END {
+      sub_ = "success"; if (err) sub_ = "error_during_execution"; else if (cap > 0 && n >= cap) sub_ = "error_max_turns"
+      printf "{\"type\":\"result\",\"subtype\":\"%s\",\"num_turns\":%d,\"duration_ms\":%d,\"total_cost_usd\":%.6g,", sub_, n, last - first, cost
+      printf "\"usage\":{\"input_tokens\":%d,\"cache_creation_input_tokens\":%d,\"cache_read_input_tokens\":%d,\"output_tokens\":%d}}\n", in_, cw, cr, out
+    }' "$1"
+}
+
+agent_result_line() { # agent_result_line LOGFILE -> Claude-shaped result line, or nothing
+  local l; l="$(claude_result_line "$1")"
+  if [[ -n "$l" ]]; then printf '%s\n' "$l"; else opencode_result_line "$1"; fi
+}
+
 json_num() { # json_num LINE KEY -> first numeric value of "KEY", or nothing
   printf '%s' "$1" | grep -oE "\"$2\":[[:space:]]*[0-9][0-9.eE+-]*" | head -n 1 | sed -E 's/^[^:]*:[[:space:]]*//' || true
 }
@@ -567,7 +602,7 @@ USAGE_HEADER=$'role\tticket\tturns\tinput\tcache_write\tcache_read\toutput\tcost
 
 record_usage() { # record_usage TSV ROLE KEY LOGFILE: append one row if LOGFILE holds a result
   local tsv="$1" role="$2" key="$3" line v row="" k
-  line="$(claude_result_line "$4")"
+  line="$(agent_result_line "$4")"
   [[ -n "$line" ]] || return 0
   [[ -f "$tsv" ]] || printf '%s\n' "$USAGE_HEADER" > "$tsv"
   # Tokens come from modelUsage (summed over every model) when it is there:
@@ -591,19 +626,19 @@ record_usage() { # record_usage TSV ROLE KEY LOGFILE: append one row if LOGFILE 
 }
 
 usage_brief() { # usage_brief LOGFILE -> " ($0.21, 8 turns)" or nothing
-  local line; line="$(claude_result_line "$1")"
+  local line; line="$(agent_result_line "$1")"
   [[ -n "$line" ]] || return 0
   nawk -v c="$(json_num "$line" total_cost_usd)" -v t="$(json_num "$line" num_turns)" \
     'BEGIN { printf " ($%.2f, %d turns)", c, t }'
 }
 
 result_subtype() { # result_subtype LOGFILE -> "success", "error_max_turns", ... or nothing
-  claude_result_line "$1" | grep -oE '"subtype":[[:space:]]*"[a-z_]+"' | head -n 1 | sed -E 's/.*"([a-z_]+)"$/\1/' || true
+  agent_result_line "$1" | grep -oE '"subtype":[[:space:]]*"[a-z_]+"' | head -n 1 | sed -E 's/.*"([a-z_]+)"$/\1/' || true
 }
 
 real_turns() { # real_turns LOGFILE -> the agent's real num_turns, or nothing when unknown
   # A slash-command session reports num_turns 0, so 0 means "not measured".
-  local v; v="$(json_num "$(claude_result_line "$1")" num_turns)"
+  local v; v="$(json_num "$(agent_result_line "$1")" num_turns)"
   if [[ "$v" =~ ^[0-9]+$ ]] && (( 10#$v > 0 )); then printf '%d' "$((10#$v))"; fi
 }
 
@@ -621,6 +656,25 @@ usage_table() { # usage_table TSV -> markdown table with a total row
 usage_total() { # usage_total TSV -> one-line total
   nawk -F '\t' 'NR > 1 { c += $8; o += $7; i += $4 + $5 + $6; n++ }
     END { printf "$%.2f across %d agent run(s): %d input tokens (incl. cache), %d output tokens", c, n, i, o }' "$1"
+}
+
+opencode_text() { # opencode_text FILE -> text of the last step of an opencode run, if a JSON tool exists
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -I -c '
+import json, sys
+ev = []
+for l in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try: ev.append(json.loads(l))
+    except ValueError: pass
+starts = [i for i, e in enumerate(ev) if e.get("type") == "step_start"]
+tail = ev[starts[-1]:] if starts else ev
+print("".join(e.get("part", {}).get("text", "") for e in tail if e.get("type") == "text"))' "$1"
+  elif command -v jq >/dev/null 2>&1; then
+    jq -rRs '[split("\n")[] | fromjson? ] | ((map(.type) | rindex("step_start")) // 0) as $i
+      | .[$i:] | map(select(.type == "text") | .part.text) | join("")' "$1"
+  else
+    return 1
+  fi
 }
 
 json_result_text() { # json_result_text LINE -> the "result" string, unescaped, if a JSON tool exists
@@ -656,10 +710,16 @@ run_review() {
   # Agents never get our stdin: `claude -p` would append it to the prompt.
   if run_capped_in "$wt" "$MAX_WALL" "$cmd" < /dev/null > "$out/review.md" 2> "$out/review.log"; then c=0; else c=$?; fi
   # With --output-format json, keep the raw result and make review.md readable.
+  # With opencode --format json, review.md becomes the text of its last step.
   local rline; rline="$(claude_result_line "$out/review.md")"
   if [[ -n "$rline" ]]; then
     cp "$out/review.md" "$out/review.json"
     json_result_text "$rline" > "$out/review.md.tmp" && mv "$out/review.md.tmp" "$out/review.md" \
+      || rm -f "$out/review.md.tmp"
+    record_usage "$out/usage.tsv" reviewer - "$out/review.json"
+  elif [[ -n "$(opencode_result_line "$out/review.md")" ]]; then
+    cp "$out/review.md" "$out/review.json"
+    opencode_text "$out/review.json" > "$out/review.md.tmp" && mv "$out/review.md.tmp" "$out/review.md" \
       || rm -f "$out/review.md.tmp"
     record_usage "$out/usage.tsv" reviewer - "$out/review.json"
   fi

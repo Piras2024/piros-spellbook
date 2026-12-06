@@ -29,9 +29,29 @@
 # FAKE_AGENT_JSON=1: finish every command the way `claude -p --output-format
 # json` does, one JSON result line on stdout (after a stderr warning), with
 # usage numbers derived from the ticket id so tests can check the sums.
+# FAKE_AGENT_JSON=opencode: print `opencode run --format json` events instead:
+# one step_start/step_finish pair per turn (tokens from the ticket id), the
+# result text in the last step, and exit 0 even at the step cap, like opencode.
 
 set -euo pipefail
+emit_opencode() { # emit_opencode N TURNS RESULT-TEXT-ALREADY-JSON-ESCAPED
+  local n="$1" steps="$2" i ts=1796000000000 sid='"sessionID":"ses_fake"'
+  for (( i = 1; i <= steps; i++ )); do
+    printf '{"type":"step_start","timestamp":%d,%s,"part":{"type":"step-start"}}\n' "$((ts + i * 1000))" "$sid"
+    if (( i < steps )); then
+      # A tool call whose output mentions token-like keys must not be counted.
+      printf '{"type":"tool_use","timestamp":%d,%s,"part":{"type":"tool","tool":"read","state":{"output":"\\"input\\":999999 \\"type\\":\\"step_finish\\""}}}\n' "$((ts + i * 1000 + 10))" "$sid"
+    else
+      printf '{"type":"text","timestamp":%d,%s,"part":{"type":"text","text":"%s"}}\n' "$((ts + i * 1000 + 10))" "$sid" "$3"
+    fi
+    printf '{"type":"step_finish","timestamp":%d,%s,"part":{"type":"step-finish","reason":"%s","cost":%s,"tokens":{"input":%d,"output":%d,"reasoning":%d,"cache":{"read":%d,"write":%d}}}}\n' \
+      "$((ts + i * 1000 + 500))" "$sid" "$( (( i < steps )) && echo tool-calls || echo stop)" \
+      "$(LC_ALL=C awk -v n="$n" 'BEGIN { printf "%.3f", n / 1000 }')" "$((n * 100))" "$((n * 10))" "$n" "$((n * 50))" "$((n * 5))"
+  done
+}
+
 emit_json() { # emit_json N RESULT-TEXT-ALREADY-JSON-ESCAPED
+  if [[ "${FAKE_AGENT_JSON:-}" == opencode ]]; then emit_opencode "$1" "${FAKE_TURNS:-$1}" "$2"; return 0; fi
   [[ "${FAKE_AGENT_JSON:-}" == 1 ]] || return 0
   local n="$1" t="${FAKE_TURNS:-$1}" z=1 sub="${FAKE_SUBTYPE:-success}"
   # Like a slash-command session: zeros in usage and num_turns, real numbers
@@ -62,7 +82,12 @@ case "$1" in
     if has fail; then log "end $id"; exit 7; fi
     if has slow; then sleep 30; fi
     if has capped; then
-      log "end $id"; FAKE_SUBTYPE=error_max_turns FAKE_TURNS=41 emit_json "$((10#$id))" ''; exit 1
+      log "end $id"
+      if [[ "${FAKE_AGENT_JSON:-}" == opencode ]]; then
+        # opencode at its step cap: a last tool-less step, a summary, exit 0.
+        emit_opencode "$((10#$id))" "${FAKE_CAP:-40}" 'Maximum steps for this task have been reached.'; exit 0
+      fi
+      FAKE_SUBTYPE=error_max_turns FAKE_TURNS=41 emit_json "$((10#$id))" ''; exit 1
     fi
     sleep "${FAKE_AGENT_SLEEP:-1}"
     cd "$wt"
@@ -96,7 +121,7 @@ case "$1" in
     # Prints a findings document on stdout, the way `claude -p` would.
     # FAKE_AGENT_REVIEW_FAIL=1 exits 3; FAKE_AGENT_REVIEW_COMMIT=1 also commits
     # (a review must not change code: the runner discards it).
-    if [[ "${FAKE_AGENT_JSON:-}" == 1 ]]; then exec 3>&1 1>/dev/null; fi
+    if [[ -n "${FAKE_AGENT_JSON:-}" ]]; then exec 3>&1 1>/dev/null; fi
     echo "# Review of $4 against $3 for spec $2"
     echo "HEAD=$(git rev-parse HEAD)"
     echo "FILES=$(git ls-files | grep -c '^t-' || true)"
@@ -106,7 +131,7 @@ case "$1" in
     if [[ "${FAKE_AGENT_REVIEW_COMMIT:-}" == 1 ]]; then
       echo sneaky > sneaky.txt && git add sneaky.txt && git commit -qm "review edit"
     fi
-    if [[ "${FAKE_AGENT_JSON:-}" == 1 ]]; then
+    if [[ -n "${FAKE_AGENT_JSON:-}" ]]; then
       exec 1>&3
       emit_json 9 '# Findings\n\n- \"quoted\" finding one\n- finding two'
     fi
