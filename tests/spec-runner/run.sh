@@ -650,6 +650,58 @@ FAKE_AGENT_LOG="" spec run feat
 check "{model} without a model stops spec run before any agent starts" 'code_is 1 && err_has "spawn_command uses {model}" && [[ ! -s "$FAKE_MODEL_LOG" ]]'
 unset FAKE_MODEL_LOG
 
+case_name="run-double-review"
+# Two reviews with different models, then one fix round on the integration
+# branch, guarded by test_command and never repeated.
+dr_config() { # dr_config: two reviewers, a fixer and a test_command
+  run_config feat 1 '  "model": "prov/impl",
+  "review_models": "prov/glm, prov/ds",
+  "fix_model": "prov/fixer",
+  "review_command": "'"$AGENT"' review \"{spec}\" {base} {integration_branch} {model}",
+  "fix_command": "'"$AGENT"' fix {integration} {review} {model} {reviews}",
+  "test_command": "test ! -f broken.txt",'
+}
+export FAKE_MODEL_LOG="$WORK/models-run20"
+new_repo run20
+ticket feat 01-a "None"
+ticket feat 02-b "None"
+dr_config
+FAKE_AGENT_JSON=opencode FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "each review model writes its own review" 'code_is 0 && grep -qx "MODEL=prov/glm" "$rundir/review-1.md" && grep -qx "MODEL=prov/ds" "$rundir/review-2.md"'
+check "the fixer reads both reviews and writes the consolidated review.md" 'grep -qx "from: review-1.md review-2.md" "$rundir/review.md"'
+check "the fix lands on the integration branch" 'git cat-file -e integration/feat:fixed.txt'
+check "usage has both reviewers and the fixer, each with its model" '[[ "$(awk -F "\t" "\$1 != \"implementer\" && NR > 1 { print \$1, \$10 }" "$rundir/usage.tsv" | sort | tr "\n" ";")" == "fixer prov/fixer;reviewer prov/ds;reviewer prov/glm;" ]]'
+check "the summary lists both reviews and the fix" 'grep -q "^- review 1 (prov/glm): done" "$rundir/summary.md" && grep -q "^- review 2 (prov/ds): done" "$rundir/summary.md" && grep -q "^- fix (prov/fixer): applied 1 commit(s); test_command passed" "$rundir/summary.md"'
+check "the fixer runs exactly once" '[[ "$(grep -c "^fix " "$FAKE_MODEL_LOG")" == 1 ]]'
+new_repo run20b
+ticket feat 01-a "None"
+dr_config
+FAKE_FIX_MODE=break FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "a fix that breaks test_command is rolled back, and the run still exits 0" 'code_is 0 && ! git cat-file -e integration/feat:broken.txt 2>/dev/null && grep -q "^- fix (prov/fixer): discarded: test_command failed after the fix" "$rundir/summary.md"'
+new_repo run20c
+ticket feat 01-a "None"
+dr_config
+FAKE_FIX_MODE=fail FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "a failing fixer is rolled back" 'code_is 0 && ! git cat-file -e integration/feat:fixed.txt 2>/dev/null && grep -q "^- fix (prov/fixer): discarded: fix_command exited 5" "$rundir/summary.md"'
+new_repo run20d
+ticket feat 01-a "None"
+dr_config
+FAKE_FIX_MODE=junk FAKE_AGENT_LOG="" spec run feat
+check "files the fixer left uncommitted are removed, its commits kept" 'code_is 0 && git cat-file -e integration/feat:fixed.txt && int_clean feat'
+new_repo run20e
+ticket feat 01-a "None"
+dr_config
+: > "$FAKE_MODEL_LOG"
+FAKE_AGENT_REVIEW_FAIL=1 FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "with no successful review the fix is skipped" 'code_is 0 && grep -q "^- fix (prov/fixer): skipped: no review succeeded" "$rundir/summary.md" && ! grep -q "^fix " "$FAKE_MODEL_LOG"'
+spec review feat
+check "spec review alone runs one review per review model, and no fix" 'code_is 0 && out_has "review 1 (prov/glm): done" && out_has "review 2 (prov/ds): done" && ! grep -q "^fix " "$FAKE_MODEL_LOG"'
+unset FAKE_MODEL_LOG
+
 case_name="run-guards"
 new_repo run7
 ticket feat 01-a "None"

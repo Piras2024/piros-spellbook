@@ -28,14 +28,17 @@ without an orchestrating agent (overnight, AFK, or simply cheaper),
 `spec run <slug> [--parallel N]` does all of step 3 deterministically: it
 claims, spawns, integrates, recomputes the frontier, and parks anything that
 needs judgment instead of deciding it. It ends by printing the implementers'
-notes, runs `review_command` once if every ticket landed, and writes
+notes, runs `review_command` if every ticket landed (once, or once per
+model in `review_models`), then an optional single fix round (`fix_command`,
+rolled back if `test_command` fails), and writes
 everything to `runs/<run>/summary.md` (its path is the last line printed),
 including each agent's token usage and cost when the agent commands use
 `claude -p ... --output-format json` (or `opencode run --format json`, see
 CONTRACT.md, "Agents other than `claude -p`"). Add `--max-turns {turns}` to those
 commands so an agent stops at the turn budget instead of spending past it.
 Exit 0 means every ticket landed: go to step 4, starting from the summary's
-notes and `review.md` instead of running a second review. Exit 4 means some
+notes and `review.md` instead of running a second review (when a fix round
+ran, the summary says what it applied; the rest of `review.md` is yours). Exit 4 means some
 tickets need a human: show the user the summary, and after the fixes,
 `spec reset` the parked tickets and rerun. See CONTRACT.md, "`spec run`".
 
