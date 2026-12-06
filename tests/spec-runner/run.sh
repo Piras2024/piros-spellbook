@@ -483,15 +483,15 @@ FAKE_AGENT_JSON=1 FAKE_AGENT_LOG="" spec run feat
 rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
 tsv="$rundir/usage.tsv"
 check "usage.tsv has implementers, the merger and the reviewer" 'code_is 0 && [[ "$(cut -f1 "$tsv" | sort | uniq -c | tr -s " " | tr "\n" ";")" == " 3 implementer; 1 merger; 1 reviewer; 1 role;" ]]'
-check "numbers come from the top-level usage, not from strings or nested objects" 'grep -qxF "$(printf "implementer\t01-a\t1\t10\t1000\t2000\t100\t0.10\t1")" "$tsv"'
+check "numbers come from the top-level usage, not from strings or nested objects" 'grep -qxF "$(printf "implementer\t01-a\t1\t10\t1000\t2000\t100\t0.10\t1\tm1+m2")" "$tsv"'
 check "the merger row is attributed to its ticket" 'grep -q "$(printf "^merger\t0[12]-[ab]\t7\t70\t")" "$tsv"'
 check "terminal prints the run total" 'out_has "tokens: \$2.20 across 5 agent run(s)"'
-check "summary.md has the token table with a total row" 'grep -q "^## Token usage" "$rundir/summary.md" && grep -q "| implementer | 03-c | 3 | 30 | 3.0k | 6.0k | 300 | \$0.30 | 3s |" "$rundir/summary.md" && grep -q "| \*\*total\*\* | 5 agent run(s) | 22 | 220 | 22.0k | 44.0k | 2.2k | \*\*\$2.20\*\* | 22s |" "$rundir/summary.md"'
+check "summary.md has the token table with a total row" 'grep -q "^## Token usage" "$rundir/summary.md" && grep -q "| implementer | 03-c | m1+m2 | 3 | 30 | 3.0k | 6.0k | 300 | \$0.30 | 3s |" "$rundir/summary.md" && grep -q "| \*\*total\*\* | 5 agent run(s) |  | 22 | 220 | 22.0k | 44.0k | 2.2k | \*\*\$2.20\*\* | 22s |" "$rundir/summary.md"'
 check "events show cost and turns per implementer" 'events feat | grep -q "finished 03-c (\$0.30, 3 turns)"'
 check "a JSON review becomes readable review.md, raw kept in review.json" 'grep -qxF -- "- \"quoted\" finding one" "$rundir/review.md" && grep -q "\"type\":\"result\"" "$rundir/review.json"'
 FAKE_AGENT_JSON=1 FAKE_AGENT_JSON_SLASH=1 spec review feat
 rtsv="$(ls -d .scratch/feat/runs/*-review/ | tail -n1)usage.tsv"
-check "a slash-command session (zeros in usage) is read from modelUsage" 'code_is 0 && grep -qxF "$(printf "reviewer\t-\t0\t90\t9000\t18000\t900\t0.90\t9")" "$rtsv"'
+check "a slash-command session (zeros in usage) is read from modelUsage" 'code_is 0 && grep -qxF "$(printf "reviewer\t-\t0\t90\t9000\t18000\t900\t0.90\t9\tm1+m2")" "$rtsv"'
 spec review feat
 check "spec review reports its own tokens" 'FAKE_AGENT_JSON=1 spec review feat; code_is 0 && out_has "tokens: \$0.90 across 1 agent run(s)"'
 
@@ -574,7 +574,7 @@ plan "01 capped" "02 noturns"
 FAKE_AGENT_JSON=opencode FAKE_CAP=5 FAKE_AGENT_LOG="" spec run feat
 rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
 check "opencode: a run that used every allowed step is parked as the turn cap, though it exited 0" 'code_is 4 && events feat | grep -q "parked 01-a: implementer hit the turn cap after 5 turns (max_turns_per_ticket=5): split the ticket"'
-check "opencode: usage sums step_finish tokens (reasoning counts as output), not tool output" 'grep -qxF "$(printf "implementer\t02-b\t2\t400\t20\t200\t44\t0.004\t2")" "$rundir/usage.tsv"'
+check "opencode: usage sums step_finish tokens (reasoning counts as output), not tool output" 'grep -qxF "$(printf "implementer\t02-b\t2\t400\t20\t200\t44\t0.004\t2\t-")" "$rundir/usage.tsv"'
 check "opencode: measured steps stand in for Turns:, so a report without it lands" 'events feat | grep -q "finished 02-b (\$0.00, 2 turns)" && events feat | grep -q "resolved 02-b"'
 new_repo run17b
 ticket feat 01-a "None"
@@ -614,6 +614,41 @@ FAKE_AGENT_LOG="" spec run feat
 rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
 check "without quota_command there is no quota section or line" 'code_is 0 && ! grep -q "^## Quota" "$rundir/summary.md" && ! out_has "quota:"'
 unset FAKE_QUOTA_STATE FAKE_QUOTA_ARGS
+
+case_name="run-model"
+# {model} in the agent commands comes from model / merge_model / review_model,
+# and usage.tsv records which model each agent ran.
+new_repo run19
+ticket feat 01-a "None"
+ticket feat 02-b "None"
+run_config feat 2 '  "model": "prov/big",
+  "merge_model": "prov/merger",
+  "review_model": "prov/reviewer",
+  "merge_command": "'"$AGENT"' merge {integration} {model}",
+  "review_command": "'"$AGENT"' review \"{spec}\" {base} {integration_branch} {model}",'
+sed -i.bak 's|{report}",|{report} {model}",|' .scratch/feat/spec-runner.jsonc
+plan "01 conflict" "02 conflict"
+export FAKE_MODEL_LOG="$WORK/models-run19"
+FAKE_AGENT_JSON=opencode FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "each role gets its own model through {model}" 'code_is 0 && [[ "$(sort -u "$FAKE_MODEL_LOG" | tr "\n" ";")" == "implement prov/big;merge prov/merger;review prov/reviewer;" ]]'
+check "usage.tsv records the model of every agent" '[[ "$(cut -f1,10 "$rundir/usage.tsv" | sort -u | tr "\t\n" " ;")" == "implementer prov/big;merger prov/merger;reviewer prov/reviewer;role model;" ]]'
+check "the summary token table has a Model column" 'grep -q "^| Agent | Ticket | Model | Turns |" "$rundir/summary.md" && grep -q "^| implementer | 0[12]-[ab] | prov/big | 1 |" "$rundir/summary.md"'
+new_repo run19b
+ticket feat 01-a "None"
+run_config feat 1 '  "model": "prov/only",
+  "review_command": "'"$AGENT"' review \"{spec}\" {base} {integration_branch} {model}",'
+: > "$FAKE_MODEL_LOG"
+FAKE_AGENT_LOG="" spec run feat
+check "review_model falls back to model" 'code_is 0 && grep -qx "review prov/only" "$FAKE_MODEL_LOG"'
+new_repo run19c
+ticket feat 01-a "None"
+run_config feat 1
+sed -i.bak 's|{report}",|{report} {model}",|' .scratch/feat/spec-runner.jsonc
+: > "$FAKE_MODEL_LOG"
+FAKE_AGENT_LOG="" spec run feat
+check "{model} without a model stops spec run before any agent starts" 'code_is 1 && err_has "spawn_command uses {model}" && [[ ! -s "$FAKE_MODEL_LOG" ]]'
+unset FAKE_MODEL_LOG
 
 case_name="run-guards"
 new_repo run7
