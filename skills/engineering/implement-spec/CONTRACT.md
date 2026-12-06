@@ -110,7 +110,7 @@ the issues close when the integration PR merges (`spec pr-body` writes the
 
 | Config key             | Default | Meaning                                         |
 |------------------------|---------|-------------------------------------------------|
-| `max_turns_per_ticket` | 50      | the report's `Turns:` must be 1 to this         |
+| `max_turns_per_ticket` | 50      | turns an implementer may take (see below)       |
 | `max_report_lines`     | 30      | the report file must be at most this many lines |
 | `max_wall_seconds`     | 3600    | hard cap on `spec spawn`; exit 124 when hit     |
 
@@ -118,11 +118,29 @@ A report that breaks a budget is rejected (exit 3). The remedy is always the
 same: split the ticket per `/to-tickets` sizing rules and respawn. Prose
 cannot enforce a budget; the runner can.
 
+Which turn count is checked depends on what the runner can measure. Under
+`spec run`, when the implementer ends with the JSON result line of
+`claude -p ... --output-format json`, its real `num_turns` is the count: over
+`max_turns_per_ticket` parks the ticket, whatever the report says, and the
+report's `Turns:` becomes optional and only informational. Otherwise (no
+JSON line, a `num_turns` of 0, or `spec integrate` run by hand) the report's
+self-reported `Turns:` must be 1 to `max_turns_per_ticket`.
+
+Checking after the fact only refuses the work: the tokens are already spent,
+and each turn costs more than the last because it rereads the whole context
+so far. To stop an implementer at the budget instead, pass
+`--max-turns {turns}` to `claude -p` in `spawn_command` (and in
+`merge_command`). When `claude -p` stops at that cap it exits 1 with
+`"subtype":"error_max_turns"`; `spec run` parks the ticket as "hit the turn
+cap" and still records its usage. A `--max-budget-usd` stop is named the
+same way.
+
 ## Report format (the implementer writes, the runner validates)
 
 `.scratch/<slug>/reports/<key>-report.md` (the absolute path is in
 `spec brief`), at most `max_report_lines` lines. The first five fields are
-required and non-empty; `Notes:` is optional:
+required and non-empty (`Turns:` only while the runner has no measured
+count, see "Budgets"); `Notes:` is optional:
 
 ```
 Ticket: 07-runner-designs-artifacts
@@ -186,8 +204,9 @@ It needs `spawn_command`, and calls an agent only at the leaves.
    again. The frontier is recomputed after every landing, so a ticket starts
    the moment its last blocker lands.
 4. **Park** whatever needs judgment, and keep going with the rest of the
-   graph: a rejected or missing report, an implementer that failed or hit
-   `max_wall_seconds`, a conflict with no (or a failing) `merge_command`, a
+   graph: a rejected or missing report, an implementer that failed, hit
+   `max_wall_seconds`, hit its `--max-turns` cap, or took more measured turns
+   than `max_turns_per_ticket`, a conflict with no (or a failing) `merge_command`, a
    failed claim. A parked ticket stays `claimed` and unmerged, and the
    integration worktree is left clean (any half-done merge is aborted), so
    nothing parked blocks unrelated tickets.
@@ -270,7 +289,12 @@ Read from `.scratch/<slug>/spec-runner.jsonc` first, then
 One key per line. Comments start with `//`, so no value may contain `//`.
 
 Add `--output-format json` to every `claude -p` in these commands to measure
-token usage (see "Token usage").
+token usage (see "Token usage"), and `--max-turns {turns}` to the implementer
+and merger to stop them at the turn budget (see "Budgets"). For example:
+
+```jsonc
+"spawn_command": "claude -p --output-format json --max-turns {turns} \"Implement {ticket} in {worktree}; write the report to {report}\"",
+```
 
 `spawn_command` and `merge_command` are shell templates with placeholders
 `{ticket}` (absolute path of the ticket file, or `#N` on GitHub), `{id}`,

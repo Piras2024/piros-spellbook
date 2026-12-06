@@ -504,6 +504,48 @@ FAKE_AGENT_LOG="" spec run feat
 rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
 check "without JSON output: no usage.tsv, no tokens line, summary says how to enable" 'code_is 0 && [[ ! -f "$rundir/usage.tsv" ]] && ! out_has "tokens:" && grep -q "output-format json" "$rundir/summary.md"'
 
+case_name="run-turn-cap"
+# The turn budget comes from the agent's measured num_turns when there is one,
+# not from the Turns: it writes about itself.
+new_repo run15
+ticket feat 01-a "None"
+ticket feat 02-b "None"
+ticket feat 03-c "None"
+ticket feat 04-d "None"
+ticket feat 05-e "None"
+run_config feat 2
+plan "01 capped" "02 longrun" "03 noturns" "04 bigturns" "05 ok"
+FAKE_AGENT_JSON=1 FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "an implementer stopped at --max-turns is parked as a turn cap, not as a crash" 'code_is 4 && out_has "01-a" && events feat | grep -q "parked 01-a: implementer hit the turn cap after 51 turns (max_turns_per_ticket=50): split the ticket"'
+check "the capped implementer's tokens are still recorded" 'grep -q "$(printf "^implementer\t01-a\t51\t")" "$rundir/usage.tsv"'
+check "a real num_turns over budget parks the ticket even when the report claims fewer" 'events feat | grep -q "parked 02-b: implementer took 99 turns > max_turns_per_ticket=50: split the ticket"'
+check "the over-budget ticket is not merged" '! git -C .spec-worktrees/feat/_integration ls-files | grep -qx t-02.txt'
+check "with a measured count, a report without Turns: is accepted" 'events feat | grep -q "resolved 03-c"'
+check "with a measured count, a wrong self-reported Turns: 99 does not reject" 'events feat | grep -q "resolved 04-d"'
+check "the rest of the graph lands" 'events feat | grep -q "resolved 05-e"'
+new_repo run15b
+ticket feat 01-a "None"
+run_config feat 1
+plan "01 noturns"
+FAKE_AGENT_LOG="" spec run feat
+check "without a measured count, Turns: is still required" 'code_is 4 && events feat | grep -q "parked 01-a: report rejected: report missing or empty .Turns:. field"'
+spec reset feat 01
+FAKE_AGENT_JSON=1 FAKE_AGENT_JSON_SLASH=1 FAKE_AGENT_LOG="" spec run feat
+check "num_turns 0 (slash-command session) counts as unmeasured, so Turns: is required" 'code_is 4 && grep -q "finished 01-a (\$0.10, 0 turns)" "$(ls -d .scratch/feat/runs/*/ | tail -n1)events.log" && grep -q "parked 01-a: report rejected: report missing or empty .Turns:. field" "$(ls -d .scratch/feat/runs/*/ | tail -n1)events.log"'
+new_repo run15c
+ticket feat 01-a "None"
+ticket feat 02-b "None"
+run_config feat 2 '  "merge_command": "'"$AGENT"' merge {integration}",'
+plan "01 conflict" "02 conflict"
+FAKE_AGENT_JSON=1 FAKE_AGENT_MERGE_CAPPED=1 FAKE_AGENT_LOG="" spec run feat
+check "a merger stopped at its turn cap is named as such" 'code_is 4 && events feat | grep -q "merge conflict; the merger hit its turn cap" && int_clean feat'
+printf 'Ticket: 01\nFiles: x\nTests: 1 passed\nDeviations: None\n' > "$WORK/noturns-report.md"
+spec accept feat 01 "$WORK/noturns-report.md"
+check "spec accept without a measured count rejects a report with no Turns:" 'code_is 3'
+SPEC_REAL_TURNS=7 spec accept feat 01 "$WORK/noturns-report.md"
+check "spec accept with SPEC_REAL_TURNS accepts it" 'code_is 0'
+
 case_name="run-guards"
 new_repo run7
 ticket feat 01-a "None"

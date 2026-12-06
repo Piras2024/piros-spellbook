@@ -424,10 +424,17 @@ validate_report() { # validate_report REPORT
   if (( lines > MAX_LINES )); then
     die "report has $lines lines > max_report_lines=$MAX_LINES: summarize or split the ticket" 3
   fi
-  for key in Ticket Files Tests Turns Deviations; do
+  # SPEC_REAL_TURNS: set by `spec run` to the implementer's measured num_turns.
+  # Then that number is the budget check (done by spec run) and the report's
+  # self-reported Turns: is optional and only informational.
+  local real="${SPEC_REAL_TURNS:-}" required="Ticket Files Tests Turns Deviations"
+  [[ "$real" =~ ^[0-9]+$ ]] && (( 10#$real > 0 )) || real=""
+  [[ -n "$real" ]] && required="Ticket Files Tests Deviations"
+  for key in $required; do
     [[ -n "$(get_field "$report" "$key" 100000)" ]] \
       || die "report missing or empty '$key:' field (CONTRACT.md)" 3
   done
+  [[ -z "$real" ]] || return 0
   turns="$(get_field "$report" Turns 100000 | grep -oE '[0-9]+' | head -n 1 || true)"
   [[ -n "$turns" ]] || die "report has no numeric 'Turns:' value" 3
   if (( 10#$turns < 1 || 10#$turns > MAX_TURNS )); then
@@ -588,6 +595,16 @@ usage_brief() { # usage_brief LOGFILE -> " ($0.21, 8 turns)" or nothing
   [[ -n "$line" ]] || return 0
   nawk -v c="$(json_num "$line" total_cost_usd)" -v t="$(json_num "$line" num_turns)" \
     'BEGIN { printf " ($%.2f, %d turns)", c, t }'
+}
+
+result_subtype() { # result_subtype LOGFILE -> "success", "error_max_turns", ... or nothing
+  claude_result_line "$1" | grep -oE '"subtype":[[:space:]]*"[a-z_]+"' | head -n 1 | sed -E 's/.*"([a-z_]+)"$/\1/' || true
+}
+
+real_turns() { # real_turns LOGFILE -> the agent's real num_turns, or nothing when unknown
+  # A slash-command session reports num_turns 0, so 0 means "not measured".
+  local v; v="$(json_num "$(claude_result_line "$1")" num_turns)"
+  if [[ "$v" =~ ^[0-9]+$ ]] && (( 10#$v > 0 )); then printf '%d' "$((10#$v))"; fi
 }
 
 usage_table() { # usage_table TSV -> markdown table with a total row
@@ -917,20 +934,27 @@ EOF
       git -C "$INT_WT" merge --abort >/dev/null 2>&1 || git -C "$INT_WT" reset -q --hard HEAD >/dev/null 2>&1 || true
     }
 
-    land() { # land KEY: integrate, resolving a conflict through merge_command if set
+    land() { # land KEY [REAL-TURNS]: integrate, resolving a conflict through merge_command if set
       local key="$1" out c
-      if out="$(sub integrate "$slug" "$key" 2>&1)"; then c=0; else c=$?; fi
+      integ() { SPEC_REAL_TURNS="${2:-}" "$BASH" "$SELF" integrate "$slug" "$1"; }
+      if out="$(integ "$key" "${2:-}" 2>&1)"; then c=0; else c=$?; fi
       printf '%s\n' "$out" >> "$RUN_DIR/$key.integrate.log"
       if (( c == 2 )) && [[ -n "$MERGE_CMD" ]]; then
         ev "conflict $key: running merge_command"
         if run_capped_in "$INT_WT" "$MAX_WALL" "$(fill_template "$MERGE_CMD" "$key")" >> "$RUN_DIR/$key.merge.log" 2>&1; then
           record_usage "$RUN_DIR/usage.tsv" merger "$(label_of "$key")" "$RUN_DIR/$key.merge.log"
-          if out="$(sub integrate "$slug" "$key" 2>&1)"; then c=0; else c=$?; fi
+          if out="$(integ "$key" "${2:-}" 2>&1)"; then c=0; else c=$?; fi
           printf '%s\n' "$out" >> "$RUN_DIR/$key.integrate.log"
           (( c == 0 )) || { abort_merge; park "$key" "merge_command ran but integrate still failed (exit $c)"; return; }
         else
           record_usage "$RUN_DIR/usage.tsv" merger "$(label_of "$key")" "$RUN_DIR/$key.merge.log"
-          abort_merge; park "$key" "merge conflict; merge_command failed (log: $RUN_DIR/$key.merge.log)"; return
+          abort_merge
+          if [[ "$(result_subtype "$RUN_DIR/$key.merge.log")" == error_max_turns ]]; then
+            park "$key" "merge conflict; the merger hit its turn cap (log: $RUN_DIR/$key.merge.log)"
+          else
+            park "$key" "merge conflict; merge_command failed (log: $RUN_DIR/$key.merge.log)"
+          fi
+          return
         fi
       fi
       case "$c" in
@@ -964,8 +988,18 @@ EOF
         if wait "$pid"; then c=0; else c=$?; fi
         changed=1
         record_usage "$RUN_DIR/usage.tsv" implementer "$(label_of "$k")" "$RUN_DIR/$k.log"
-        if (( c == 0 )); then
-          ev "finished $k$(usage_brief "$RUN_DIR/$k.log")"; land "$k"
+        st="$(result_subtype "$RUN_DIR/$k.log")"; rt="$(real_turns "$RUN_DIR/$k.log")"
+        if [[ "$st" == error_max_turns ]]; then
+          # claude -p stopped it at --max-turns: the tokens were never spent.
+          park "$k" "implementer hit the turn cap after ${rt:-?} turns (max_turns_per_ticket=$MAX_TURNS): split the ticket (log: $RUN_DIR/$k.log)"
+        elif (( c == 0 )) && [[ -n "$rt" ]] && (( rt > MAX_TURNS )); then
+          # Measured, not self-reported. Add --max-turns {turns} to spawn_command
+          # to stop such an agent at the budget instead of after it.
+          park "$k" "implementer took $rt turns > max_turns_per_ticket=$MAX_TURNS: split the ticket (log: $RUN_DIR/$k.log)"
+        elif (( c == 0 )); then
+          ev "finished $k$(usage_brief "$RUN_DIR/$k.log")"; land "$k" "$rt"
+        elif [[ "$st" == error_max_budget_usd ]]; then
+          park "$k" "implementer hit its --max-budget-usd cap (log: $RUN_DIR/$k.log)"
         elif (( c == 124 )); then
           park "$k" "implementer hit max_wall_seconds=$MAX_WALL (log: $RUN_DIR/$k.log)"
         else
