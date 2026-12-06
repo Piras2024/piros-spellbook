@@ -315,7 +315,9 @@ for i in 1 2 3 4; do ticket feat "0$i-x$i" "None"; done
 run_config feat 1
 plan
 export FAKE_AGENT_LOG="$WORK/agent-$case_name.log"; : > "$FAKE_AGENT_LOG"
-spec run feat --parallel 4
+# Work long enough that all four overlap even on a slow CI machine, where
+# claiming tickets one by one takes a while.
+FAKE_AGENT_SLEEP=3 spec run feat --parallel 4
 check "--parallel overrides max_parallel" 'code_is 0 && [[ "$(max_concurrency)" == 4 ]]'
 spec run feat --parallel 0
 check "--parallel 0 is refused" 'code_is 1 && err_has "positive whole number"'
