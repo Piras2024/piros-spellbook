@@ -139,10 +139,10 @@ new_repo local4
 ticket feat 01-a "None"
 spec claim feat 01
 r="$WORK/r.md"
-printf 'Ticket: x\nFiles: x\nTests: x\nTurns: 41 (budget 50)\nDeviations: None\n' > "$r"
+printf 'Ticket: x\nFiles: x\nTests: x\nTurns: 31 (budget 40)\nDeviations: None\n' > "$r"
 spec accept feat 01 "$r"
 check "Turns with a second number reads the first (bug 3)" 'code_is 0 && [[ -z "$ERR" ]]'
-printf 'Ticket: x\nFiles: x\nTests: x\nTurns: 60 (budget 50)\nDeviations: None\n' > "$r"
+printf 'Ticket: x\nFiles: x\nTests: x\nTurns: 60 (budget 40)\nDeviations: None\n' > "$r"
 spec accept feat 01 "$r"
 check "Turns over budget is rejected with exit 3" 'code_is 3 && err_has "Turns: 60 outside"'
 printf 'Ticket: x\nFiles: x\nTests: x\n**Turns:** 7\nDeviations: None\n' > "$r"
@@ -517,9 +517,9 @@ run_config feat 2
 plan "01 capped" "02 longrun" "03 noturns" "04 bigturns" "05 ok"
 FAKE_AGENT_JSON=1 FAKE_AGENT_LOG="" spec run feat
 rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
-check "an implementer stopped at --max-turns is parked as a turn cap, not as a crash" 'code_is 4 && out_has "01-a" && events feat | grep -q "parked 01-a: implementer hit the turn cap after 51 turns (max_turns_per_ticket=50): split the ticket"'
-check "the capped implementer's tokens are still recorded" 'grep -q "$(printf "^implementer\t01-a\t51\t")" "$rundir/usage.tsv"'
-check "a real num_turns over budget parks the ticket even when the report claims fewer" 'events feat | grep -q "parked 02-b: implementer took 99 turns > max_turns_per_ticket=50: split the ticket"'
+check "an implementer stopped at --max-turns is parked as a turn cap, not as a crash" 'code_is 4 && out_has "01-a" && events feat | grep -q "parked 01-a: implementer hit the turn cap after 41 turns (max_turns_per_ticket=40): split the ticket"'
+check "the capped implementer's tokens are still recorded" 'grep -q "$(printf "^implementer\t01-a\t41\t")" "$rundir/usage.tsv"'
+check "a real num_turns over budget parks the ticket even when the report claims fewer" 'events feat | grep -q "parked 02-b: implementer took 99 turns > max_turns_per_ticket=40: split the ticket"'
 check "the over-budget ticket is not merged" '! git -C .spec-worktrees/feat/_integration ls-files | grep -qx t-02.txt'
 check "with a measured count, a report without Turns: is accepted" 'events feat | grep -q "resolved 03-c"'
 check "with a measured count, a wrong self-reported Turns: 99 does not reject" 'events feat | grep -q "resolved 04-d"'

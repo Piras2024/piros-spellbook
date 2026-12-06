@@ -12,7 +12,7 @@
   "integration_prefix": "integration/",
   "worktree_dir": ".spec-worktrees",
 
-  "max_turns_per_ticket": 50,
+  "max_turns_per_ticket": 40,
   "max_report_lines": 30,
   "max_wall_seconds": 3600,
 

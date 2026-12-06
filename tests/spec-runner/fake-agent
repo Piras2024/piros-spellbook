@@ -62,7 +62,7 @@ case "$1" in
     if has fail; then log "end $id"; exit 7; fi
     if has slow; then sleep 30; fi
     if has capped; then
-      log "end $id"; FAKE_SUBTYPE=error_max_turns FAKE_TURNS=51 emit_json "$((10#$id))" ''; exit 1
+      log "end $id"; FAKE_SUBTYPE=error_max_turns FAKE_TURNS=41 emit_json "$((10#$id))" ''; exit 1
     fi
     sleep "${FAKE_AGENT_SLEEP:-1}"
     cd "$wt"
