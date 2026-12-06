@@ -235,7 +235,8 @@ It needs `spawn_command`, and calls an agent only at the leaves.
    fixes the findings automatically, so there is no review/fix loop.
 7. **Summarize** into `runs/<run>/summary.md`: result and exit code, tickets
    landed in this run, what needs a human and why, implementers' notes, the
-   review's status and path, token usage, and the next step. Its path is the
+   review's status and path, token usage, quota used (with `quota_command`),
+   and the next step. Its path is the
    last line printed, so an unattended run loses nothing when its terminal is
    gone.
 
@@ -299,11 +300,13 @@ Read from `.scratch/<slug>/spec-runner.jsonc` first, then
   "max_parallel": 2,             // spec run: implementers at once
   "merge_command": "",           // spec run: conflict resolver, in the integration worktree
   "review_command": "",          // spec run / spec review: one review, stdout = review.md
+  "quota_command": "",           // spec run: prints "label: number" lines, before and after
   "poll_seconds": 2              // spec run: how often it checks on implementers
 }
 ```
 
-One key per line. Comments start with `//`, so no value may contain `//`.
+One key per line. Comments start with `//` outside a string; a `//` inside a
+string value (a URL) is kept.
 
 Add `--output-format json` to every `claude -p` in these commands to measure
 token usage (see "Token usage"), and `--max-turns {turns}` to the implementer
@@ -321,6 +324,23 @@ are substituted as they are, unquoted. Both run under `max_wall_seconds`.
 `spawn_command` must exit 0 only when the implementer finished;
 `merge_command` runs inside the integration worktree with a merge in
 conflict, and must commit the resolution and exit 0.
+
+### Quota
+
+`quota_command` reports how much of an allowance a run used, for a model
+gateway or provider that exposes one. It is any shell command that prints
+`label: number` lines, the number optionally followed by a unit (`daily:
+0.47%`); other lines are ignored. `spec run` runs it at its start and at its
+end (60 seconds each, no stdin), and `summary.md` gets a "Quota" table with
+before, after, and the difference; the terminal prints the same on one line.
+The difference includes anything else that used the same allowance during the
+run. A failing command never fails the run: the summary says "not measured"
+and its stderr is in `runs/<run>/quota.log`. Read secrets from the
+environment, not the config file:
+
+```jsonc
+"quota_command": "curl -sS -m 20 -H \"Authorization: Bearer $GATEWAY_API_KEY\" https://gateway.example/v1/usage | jq -r '\"daily: \\(.daily_usage_ratio * 100)%\", \"monthly: \\(.monthly_usage_ratio * 100)%\"'",
+```
 
 ### Agents other than `claude -p`
 
