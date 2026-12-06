@@ -653,7 +653,8 @@ run_review() {
   cmd="${cmd//\{integration\}/$wt}"
   cmd="${cmd//\{review\}/$out/review.md}"
   cmd="${cmd//\{wall\}/$MAX_WALL}"
-  if run_capped_in "$wt" "$MAX_WALL" "$cmd" > "$out/review.md" 2> "$out/review.log"; then c=0; else c=$?; fi
+  # Agents never get our stdin: `claude -p` would append it to the prompt.
+  if run_capped_in "$wt" "$MAX_WALL" "$cmd" < /dev/null > "$out/review.md" 2> "$out/review.log"; then c=0; else c=$?; fi
   # With --output-format json, keep the raw result and make review.md readable.
   local rline; rline="$(claude_result_line "$out/review.md")"
   if [[ -n "$rline" ]]; then
@@ -862,7 +863,7 @@ EOF
     [[ "$(status_of "$key")" == "$CLAIMED" ]] || die "claim the ticket first: spec claim $slug $1"
     rcmd="$(fill_template "$SPAWN_CMD" "$key")"
     trap - EXIT; rm -rf "$TMPC"
-    run_capped "$MAX_WALL" bash -c "$rcmd"
+    run_capped "$MAX_WALL" bash -c "$rcmd" < /dev/null # claude -p would read stdin into its prompt
     ;;
 
   notes)
@@ -941,7 +942,7 @@ EOF
       printf '%s\n' "$out" >> "$RUN_DIR/$key.integrate.log"
       if (( c == 2 )) && [[ -n "$MERGE_CMD" ]]; then
         ev "conflict $key: running merge_command"
-        if run_capped_in "$INT_WT" "$MAX_WALL" "$(fill_template "$MERGE_CMD" "$key")" >> "$RUN_DIR/$key.merge.log" 2>&1; then
+        if run_capped_in "$INT_WT" "$MAX_WALL" "$(fill_template "$MERGE_CMD" "$key")" < /dev/null >> "$RUN_DIR/$key.merge.log" 2>&1; then
           record_usage "$RUN_DIR/usage.tsv" merger "$(label_of "$key")" "$RUN_DIR/$key.merge.log"
           if out="$(integ "$key" "${2:-}" 2>&1)"; then c=0; else c=$?; fi
           printf '%s\n' "$out" >> "$RUN_DIR/$key.integrate.log"
@@ -1017,7 +1018,8 @@ EOF
             [[ -n "$k" ]] || continue
             (( n_running < par )) || break
             if ! out="$(sub claim "$slug" "$k" 2>&1)"; then park "$k" "claim failed: $(printf '%s' "$out" | tail -n 1)"; continue; fi
-            "$BASH" "$SELF" spawn "$slug" "$k" > "$RUN_DIR/$k.log" 2>&1 &
+            # < /dev/null: stdin here is the frontier list this loop is reading.
+            "$BASH" "$SELF" spawn "$slug" "$k" < /dev/null > "$RUN_DIR/$k.log" 2>&1 &
             running="$running $k:$!"
             n_running=$((n_running + 1))
             ev "started $k"

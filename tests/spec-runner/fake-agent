@@ -43,6 +43,12 @@ emit_json() { # emit_json N RESULT-TEXT-ALREADY-JSON-ESCAPED
     "$((n * 10 * z))" "$((n * 1000 * z))" "$((n * 2000 * z))" "$((n * 100 * z))" \
     "$((n * 5))" "$((n * 50))" "$((n * 1000))" "$((n * 500))" "$((n * 5))" "$((n * 50))" "$((n * 1000))" "$((n * 500))"
 }
+# FAKE_AGENT_STDIN_DIR: save whatever arrives on stdin, per call, there.
+# `claude -p` appends piped stdin to its prompt, so it must be empty.
+grab_stdin() {
+  [[ -n "${FAKE_AGENT_STDIN_DIR:-}" && ! -t 0 ]] || return 0
+  cat > "$FAKE_AGENT_STDIN_DIR/$1"
+}
 log() { [[ -n "${FAKE_AGENT_LOG:-}" ]] && printf '%s\n' "$1" >> "$FAKE_AGENT_LOG"; return 0; }
 
 case "$1" in
@@ -51,6 +57,7 @@ case "$1" in
     mode="$(awk -v id="$id" '$1 == id { m = $2 } END { print m }' "${FAKE_AGENT_PLAN:-/dev/null}")"
     mode="${mode:-ok}"
     has() { [[ ",$mode," == *",$1,"* ]]; }
+    grab_stdin "implement-$id"
     log "start $id"
     if has fail; then log "end $id"; exit 7; fi
     if has slow; then sleep 30; fi
@@ -76,6 +83,7 @@ case "$1" in
     emit_json "$((10#$id))" 'implemented \"'"$id"'\" (the text mentions \"input_tokens\":999999)'
     ;;
   merge)
+    grab_stdin "merge-$$"
     [[ "${FAKE_AGENT_MERGE_FAIL:-}" == 1 ]] && exit 1
     if [[ "${FAKE_AGENT_MERGE_CAPPED:-}" == 1 ]]; then FAKE_SUBTYPE=error_max_turns emit_json 7 ''; exit 1; fi
     cd "$2"
@@ -84,6 +92,7 @@ case "$1" in
     emit_json 7 'resolved'
     ;;
   review)
+    grab_stdin "review-$$"
     # Prints a findings document on stdout, the way `claude -p` would.
     # FAKE_AGENT_REVIEW_FAIL=1 exits 3; FAKE_AGENT_REVIEW_COMMIT=1 also commits
     # (a review must not change code: the runner discards it).

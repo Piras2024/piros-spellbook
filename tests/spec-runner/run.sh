@@ -546,6 +546,23 @@ check "spec accept without a measured count rejects a report with no Turns:" 'co
 SPEC_REAL_TURNS=7 spec accept feat 01 "$WORK/noturns-report.md"
 check "spec accept with SPEC_REAL_TURNS accepts it" 'code_is 0'
 
+case_name="run-agent-stdin"
+# claude -p appends piped stdin to its prompt: no agent may inherit the
+# runner's stdin (in the fill loop that is the list of frontier tickets).
+new_repo run16
+ticket feat 01-a "None"
+ticket feat 02-b "None"
+ticket feat 03-c "None"
+ticket feat 04-d "None"
+run_config feat 2 '  "merge_command": "'"$AGENT"' merge {integration}",
+  "review_command": "'"$AGENT"' review \"{spec}\" {base} {integration_branch}",'
+plan "01 conflict" "02 conflict"
+export FAKE_AGENT_STDIN_DIR="$WORK/stdin-run16"; mkdir -p "$FAKE_AGENT_STDIN_DIR"
+FAKE_AGENT_LOG="" spec run feat < "$WORK/plan-$case_name"
+check "every implementer, the merger and the reviewer ran" 'code_is 0 && [[ "$(ls "$FAKE_AGENT_STDIN_DIR" | grep -c implement-)" == 4 ]] && ls "$FAKE_AGENT_STDIN_DIR" | grep -q merge- && ls "$FAKE_AGENT_STDIN_DIR" | grep -q review-'
+check "no agent received anything on stdin" '[[ -z "$(cat "$FAKE_AGENT_STDIN_DIR"/*)" ]]'
+unset FAKE_AGENT_STDIN_DIR
+
 case_name="run-guards"
 new_repo run7
 ticket feat 01-a "None"
