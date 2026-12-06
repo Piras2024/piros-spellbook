@@ -153,6 +153,15 @@ MAX_TURNS="$(cfg max_turns_per_ticket 40)"
 MAX_LINES="$(cfg max_report_lines 30)"
 MAX_WALL="$(cfg max_wall_seconds 3600)"
 SPAWN_CMD="$(cfg spawn_command "")"
+# {model} in the agent commands: one model for all, or one per role.
+MODEL="$(cfg model "")"
+MERGE_MODEL="$(cfg merge_model "$MODEL")"
+REVIEW_MODEL="$(cfg review_model "$MODEL")"
+
+need_model() { # need_model TEMPLATE MODEL CONFIG-KEY: die if TEMPLATE uses {model} with no model set
+  [[ "$1" != *"{model}"* || -n "$2" ]] \
+    || die "$3 uses {model}, but no model is set: add \"model\" (or a per-role model) to the config"
+}
 tmp_base="${TMPDIR:-/tmp}"; tmp_base="${tmp_base%/}"
 NOTES_DIR="$(cfg notes_dir "$tmp_base/spec-notes/$(basename "$ROOT")-$slug")"
 PARENT="$(cfg github_parent "")"
@@ -543,8 +552,9 @@ run_capped_in() { # run_capped_in DIR SECONDS SHELL-CMD: like run_capped, withou
   ( cd "$1" && run_capped "$2" bash -c "$3" )
 }
 
-fill_template() { # fill_template TEMPLATE KEY -> template with the ticket's placeholders filled
+fill_template() { # fill_template TEMPLATE KEY [MODEL] -> template with the ticket's placeholders filled
   local r="$1" key="$2" tref="$ISSUES/$2.md"
+  r="${r//\{model\}/${3:-}}"
   [[ "$TRACKER" == github ]] && tref="#$key"
   r="${r//\{ticket\}/$tref}"
   r="${r//\{id\}/$(num_of "$key")}"
@@ -618,10 +628,28 @@ json_sum() { # json_sum LINE KEY -> sum of every numeric "KEY" value (per-model 
     | nawk '{ t += $1 } END { printf "%d", t }' || true
 }
 
-USAGE_HEADER=$'role\tticket\tturns\tinput\tcache_write\tcache_read\toutput\tcost_usd\tseconds'
+USAGE_HEADER=$'role\tticket\tturns\tinput\tcache_write\tcache_read\toutput\tcost_usd\tseconds\tmodel'
 
-record_usage() { # record_usage TSV ROLE KEY LOGFILE: append one row if LOGFILE holds a result
-  local tsv="$1" role="$2" key="$3" line v row="" k
+model_usage_keys() { # model_usage_keys LINE -> the model names keying "modelUsage", joined by "+"
+  printf '%s' "$1" | nawk '{
+    i = index($0, "\"modelUsage\":{"); if (!i) exit
+    s = substr($0, i + 14); d = 1; ins = 0; key = ""; out = ""
+    for (j = 1; j <= length(s) && d > 0; j++) {
+      c = substr(s, j, 1)
+      if (ins) {
+        if (c == "\\") { j++; continue }
+        if (c == "\"") { ins = 0; if (d == 1 && substr(s, j + 1, 1) == ":") out = out (out == "" ? "" : "+") key; continue }
+        key = key c
+      } else if (c == "\"") { ins = 1; key = "" }
+      else if (c == "{") d++
+      else if (c == "}") d--
+    }
+    printf "%s", out
+  }'
+}
+
+record_usage() { # record_usage TSV ROLE KEY LOGFILE [MODEL]: append one row if LOGFILE holds a result
+  local tsv="$1" role="$2" key="$3" line v row="" k model="${5:-}"
   line="$(agent_result_line "$4")"
   [[ -n "$line" ]] || return 0
   [[ -f "$tsv" ]] || printf '%s\n' "$USAGE_HEADER" > "$tsv"
@@ -642,7 +670,10 @@ record_usage() { # record_usage TSV ROLE KEY LOGFILE: append one row if LOGFILE 
   done
   v="$(json_num "$line" total_cost_usd)"; row="$row"$'\t'"${v:-0}"
   v="$(json_num "$line" duration_ms)"
-  printf '%s\t%s%s\t%s\n' "$role" "$key" "$row" "$(nawk -v ms="${v:-0}" 'BEGIN { printf "%.0f", ms / 1000 }')" >> "$tsv"
+  # The configured model, else the ones claude -p names in modelUsage.
+  [[ -n "$model" ]] || model="$(model_usage_keys "$line")"
+  model="${model//$'\t'/ }"
+  printf '%s\t%s%s\t%s\t%s\n' "$role" "$key" "$row" "$(nawk -v ms="${v:-0}" 'BEGIN { printf "%.0f", ms / 1000 }')" "${model:--}" >> "$tsv"
 }
 
 usage_brief() { # usage_brief LOGFILE -> " ($0.21, 8 turns)" or nothing
@@ -665,11 +696,11 @@ real_turns() { # real_turns LOGFILE -> the agent's real num_turns, or nothing wh
 usage_table() { # usage_table TSV -> markdown table with a total row
   nawk -F '\t' '
     function k(n) { return n >= 1000000 ? sprintf("%.1fM", n / 1000000) : (n >= 1000 ? sprintf("%.1fk", n / 1000) : sprintf("%d", n)) }
-    NR == 1 { print "| Agent | Ticket | Turns | Input | Cache write | Cache read | Output | Cost | Time |"
-              print "|---|---|--:|--:|--:|--:|--:|--:|--:|"; next }
-    { printf "| %s | %s | %d | %s | %s | %s | %s | $%.2f | %ds |\n", $1, $2, $3, k($4), k($5), k($6), k($7), $8, $9
+    NR == 1 { print "| Agent | Ticket | Model | Turns | Input | Cache write | Cache read | Output | Cost | Time |"
+              print "|---|---|---|--:|--:|--:|--:|--:|--:|--:|"; next }
+    { printf "| %s | %s | %s | %d | %s | %s | %s | %s | $%.2f | %ds |\n", $1, $2, ($10 == "" ? "-" : $10), $3, k($4), k($5), k($6), k($7), $8, $9
       for (i = 3; i <= 9; i++) t[i] += $i; n++ }
-    END { if (n) printf "| **total** | %d agent run(s) | %d | %s | %s | %s | %s | **$%.2f** | %ds |\n", n, t[3], k(t[4]), k(t[5]), k(t[6]), k(t[7]), t[8], t[9] }
+    END { if (n) printf "| **total** | %d agent run(s) |  | %d | %s | %s | %s | %s | **$%.2f** | %ds |\n", n, t[3], k(t[4]), k(t[5]), k(t[6]), k(t[7]), t[8], t[9] }
   ' "$1"
 }
 
@@ -747,7 +778,12 @@ run_review() {
   tip="$(git rev-parse "$INT_BRANCH")"
   wt="$out/review-worktree"
   git worktree add --detach "$wt" "$tip" >/dev/null 2>&1 || { printf 'failed: cannot add a review worktree'; return 1; }
+  if [[ "$REVIEW_CMD" == *"{model}"* && -z "$REVIEW_MODEL" ]]; then
+    git worktree remove --force "$wt" >/dev/null 2>&1 || true
+    printf 'failed: review_command uses {model}, but no review_model or model is set'; return 1
+  fi
   cmd="$REVIEW_CMD"
+  cmd="${cmd//\{model\}/$REVIEW_MODEL}"
   cmd="${cmd//\{spec\}/$(spec_ref)}"
   cmd="${cmd//\{base\}/$MAIN_BRANCH}"
   cmd="${cmd//\{integration_branch\}/$INT_BRANCH}"
@@ -763,12 +799,12 @@ run_review() {
     cp "$out/review.md" "$out/review.json"
     json_result_text "$rline" > "$out/review.md.tmp" && mv "$out/review.md.tmp" "$out/review.md" \
       || rm -f "$out/review.md.tmp"
-    record_usage "$out/usage.tsv" reviewer - "$out/review.json"
+    record_usage "$out/usage.tsv" reviewer - "$out/review.json" "$REVIEW_MODEL"
   elif [[ -n "$(opencode_result_line "$out/review.md")" ]]; then
     cp "$out/review.md" "$out/review.json"
     opencode_text "$out/review.json" > "$out/review.md.tmp" && mv "$out/review.md.tmp" "$out/review.md" \
       || rm -f "$out/review.md.tmp"
-    record_usage "$out/usage.tsv" reviewer - "$out/review.json"
+    record_usage "$out/usage.tsv" reviewer - "$out/review.json" "$REVIEW_MODEL"
   fi
   after="$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)"
   git worktree remove --force "$wt" >/dev/null 2>&1 || true
@@ -968,7 +1004,8 @@ EOF
     [[ -n "$SPAWN_CMD" ]] || die "set spawn_command in $REPO_CONFIG (or spawn the subagent with your agent tooling)"
     key="$(key_for "$1")"
     [[ "$(status_of "$key")" == "$CLAIMED" ]] || die "claim the ticket first: spec claim $slug $1"
-    rcmd="$(fill_template "$SPAWN_CMD" "$key")"
+    need_model "$SPAWN_CMD" "$MODEL" spawn_command
+    rcmd="$(fill_template "$SPAWN_CMD" "$key" "$MODEL")"
     trap - EXIT; rm -rf "$TMPC"
     run_capped "$MAX_WALL" bash -c "$rcmd" < /dev/null # claude -p would read stdin into its prompt
     ;;
@@ -1006,6 +1043,9 @@ EOF
     POLL="$(cfg poll_seconds 2)"
     [[ "$POLL" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "config: poll_seconds must be a number, got '$POLL'"
     MERGE_CMD="$(cfg merge_command "")"
+    need_model "$SPAWN_CMD" "$MODEL" spawn_command
+    need_model "$MERGE_CMD" "$MERGE_MODEL" merge_command
+    need_model "$(cfg review_command "")" "$REVIEW_MODEL" review_command
 
     mkdir -p "$FEAT_DIR/runs"
     LOCK="$FEAT_DIR/runs/.lock"
@@ -1049,13 +1089,13 @@ EOF
       printf '%s\n' "$out" >> "$RUN_DIR/$key.integrate.log"
       if (( c == 2 )) && [[ -n "$MERGE_CMD" ]]; then
         ev "conflict $key: running merge_command"
-        if run_capped_in "$INT_WT" "$MAX_WALL" "$(fill_template "$MERGE_CMD" "$key")" < /dev/null >> "$RUN_DIR/$key.merge.log" 2>&1; then
-          record_usage "$RUN_DIR/usage.tsv" merger "$(label_of "$key")" "$RUN_DIR/$key.merge.log"
+        if run_capped_in "$INT_WT" "$MAX_WALL" "$(fill_template "$MERGE_CMD" "$key" "$MERGE_MODEL")" < /dev/null >> "$RUN_DIR/$key.merge.log" 2>&1; then
+          record_usage "$RUN_DIR/usage.tsv" merger "$(label_of "$key")" "$RUN_DIR/$key.merge.log" "$MERGE_MODEL"
           if out="$(integ "$key" "${2:-}" 2>&1)"; then c=0; else c=$?; fi
           printf '%s\n' "$out" >> "$RUN_DIR/$key.integrate.log"
           (( c == 0 )) || { abort_merge; park "$key" "merge_command ran but integrate still failed (exit $c)"; return; }
         else
-          record_usage "$RUN_DIR/usage.tsv" merger "$(label_of "$key")" "$RUN_DIR/$key.merge.log"
+          record_usage "$RUN_DIR/usage.tsv" merger "$(label_of "$key")" "$RUN_DIR/$key.merge.log" "$MERGE_MODEL"
           abort_merge
           if [[ "$(result_subtype "$RUN_DIR/$key.merge.log")" == error_max_turns ]]; then
             park "$key" "merge conflict; the merger hit its turn cap (log: $RUN_DIR/$key.merge.log)"
@@ -1097,7 +1137,7 @@ EOF
         if kill -0 "$pid" 2>/dev/null; then still="$still $e"; continue; fi
         if wait "$pid"; then c=0; else c=$?; fi
         changed=1
-        record_usage "$RUN_DIR/usage.tsv" implementer "$(label_of "$k")" "$RUN_DIR/$k.log"
+        record_usage "$RUN_DIR/usage.tsv" implementer "$(label_of "$k")" "$RUN_DIR/$k.log" "$MODEL"
         st="$(result_subtype "$RUN_DIR/$k.log")"; rt="$(real_turns "$RUN_DIR/$k.log")"
         if [[ "$st" == error_max_turns ]]; then
           # claude -p stopped it at --max-turns: the tokens were never spent.

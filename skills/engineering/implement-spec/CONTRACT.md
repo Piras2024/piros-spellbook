@@ -245,10 +245,11 @@ It needs `spawn_command`, and calls an agent only at the leaves.
 When an agent command ends with the JSON result line that
 `claude -p ... --output-format json` prints, the runner records that agent's
 real usage: turns, fresh input, cache writes, cache reads, output tokens,
-cost in USD, and time. Implementers, the merger, and the reviewer each get a
-row in `runs/<run>/usage.tsv` (tab-separated, header
-`role ticket turns input cache_write cache_read output cost_usd seconds`, so
-runs can be compared). `summary.md` shows them as a table with a total row,
+cost in USD, time, and model. Implementers, the merger, and the reviewer
+each get a row in `runs/<run>/usage.tsv` (tab-separated, header
+`role ticket turns input cache_write cache_read output cost_usd seconds model`,
+so runs can be compared). The model is the one configured for that role (see
+`{model}`), or else the model names `claude -p` reports, or `-`. `summary.md` shows them as a table with a total row,
 the terminal prints the total, and `events.log` shows cost and turns as each
 implementer finishes. `spec review` writes its own `usage.tsv`.
 
@@ -296,6 +297,9 @@ Read from `.scratch/<slug>/spec-runner.jsonc` first, then
   "max_turns_per_ticket": 40,
   "max_report_lines": 30,
   "max_wall_seconds": 3600,
+  "model": "",                   // {model} in every agent command
+  "merge_model": "",             // {model} in merge_command; empty: model
+  "review_model": "",            // {model} in review_command; empty: model
   "spawn_command": "",
   "max_parallel": 2,             // spec run: implementers at once
   "merge_command": "",           // spec run: conflict resolver, in the integration worktree
@@ -319,7 +323,9 @@ and merger to stop them at the turn budget (see "Budgets"). For example:
 `spawn_command` and `merge_command` are shell templates with placeholders
 `{ticket}` (absolute path of the ticket file, or `#N` on GitHub), `{id}`,
 `{worktree}` (the ticket's), `{integration}` (the integration worktree),
-`{report}`, `{branch}`, `{turns}` (budget), and `{wall}` (time cap). Values
+`{report}`, `{branch}`, `{turns}` (budget), `{wall}` (time cap), and
+`{model}` (`model` in `spawn_command`, `merge_model` in `merge_command`, each
+falling back to `model`). Values
 are substituted as they are, unquoted. Both run under `max_wall_seconds`.
 `spawn_command` must exit 0 only when the implementer finished;
 `merge_command` runs inside the integration worktree with a merge in
@@ -349,7 +355,7 @@ Any command works, since the templates are plain shell. With
 usage, measured turns, and the turn cap, as with Claude:
 
 ```jsonc
-"spawn_command": "b=\"$(bash <skill-dir>/scripts/spec brief <slug> {id})\" && cd {worktree} && OPENCODE_CONFIG_CONTENT='{\"agents\":{\"spec-implementer\":{\"description\":\"spec runner implementer\",\"mode\":\"primary\",\"steps\":{turns}}}}' opencode run --standalone --format json --auto --agent spec-implementer -m <provider>/<model> \"You are an implementer subagent for one ticket. Your whole brief follows. $b\"",
+"spawn_command": "b=\"$(bash <skill-dir>/scripts/spec brief <slug> {id})\" && cd {worktree} && OPENCODE_CONFIG_CONTENT='{\"agents\":{\"spec-implementer\":{\"description\":\"spec runner implementer\",\"mode\":\"primary\",\"steps\":{turns}}}}' opencode run --standalone --format json --auto --agent spec-implementer -m {model} \"You are an implementer subagent for one ticket. Your whole brief follows. $b\"",
 ```
 
 - `"steps": {turns}` is the turn cap. opencode has no flag for it, so the
@@ -371,7 +377,13 @@ usage, measured turns, and the turn cap, as with Claude:
 its own placeholders: `{spec}` (`#N` on GitHub, the absolute path of
 `spec.md` locally), `{base}` (`main_branch`), `{integration_branch}`,
 `{integration}` (the review worktree), `{review}` (where its stdout is
-saved), and `{wall}`. It should print its findings on stdout and exit 0.
+saved), `{wall}`, and `{model}` (`review_model`, else `model`). It should
+print its findings on stdout and exit 0.
+
+Put the model in the commands as `{model}` (`-m {model}` for opencode,
+`--model {model}` for `claude -p`), so changing it is one config line and
+`usage.tsv` records it. A command that uses `{model}` with no model set stops
+`spec run` before any agent starts.
 
 Quote every placeholder in a template (`\"{spec}\"` inside the JSON
 string): GitHub values start with `#`, which begins a shell comment when

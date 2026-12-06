@@ -2,9 +2,10 @@
 # Fake implementer / merger for the `spec run` tests, standing in for a real
 # agent behind spawn_command and merge_command.
 #
-#   fake-agent implement ID WORKTREE REPORT
-#   fake-agent merge INTEGRATION-WORKTREE
-#   fake-agent review SPEC BASE INTEGRATION-BRANCH
+#   fake-agent implement ID WORKTREE REPORT [MODEL]
+#   fake-agent merge INTEGRATION-WORKTREE [MODEL]
+#   fake-agent review SPEC BASE INTEGRATION-BRANCH [MODEL]
+# With $FAKE_MODEL_LOG set, each call appends "ROLE MODEL" there.
 #   fake-agent quota        (a quota_command: "label: value" lines)
 #
 # What each ticket does comes from $FAKE_AGENT_PLAN, lines "ID MODE"
@@ -79,6 +80,7 @@ case "$1" in
     mode="${mode:-ok}"
     has() { [[ ",$mode," == *",$1,"* ]]; }
     grab_stdin "implement-$id"
+    [[ -n "${FAKE_MODEL_LOG:-}" ]] && printf 'implement %s\n' "${5:-}" >> "$FAKE_MODEL_LOG"
     log "start $id"
     if has fail; then log "end $id"; exit 7; fi
     if has slow; then sleep 30; fi
@@ -110,6 +112,7 @@ case "$1" in
     ;;
   merge)
     grab_stdin "merge-$$"
+    [[ -n "${FAKE_MODEL_LOG:-}" ]] && printf 'merge %s\n' "${3:-}" >> "$FAKE_MODEL_LOG"
     [[ "${FAKE_AGENT_MERGE_FAIL:-}" == 1 ]] && exit 1
     if [[ "${FAKE_AGENT_MERGE_CAPPED:-}" == 1 ]]; then FAKE_SUBTYPE=error_max_turns emit_json 7 ''; exit 1; fi
     cd "$2"
@@ -119,6 +122,7 @@ case "$1" in
     ;;
   review)
     grab_stdin "review-$$"
+    [[ -n "${FAKE_MODEL_LOG:-}" ]] && printf 'review %s\n' "${5:-}" >> "$FAKE_MODEL_LOG"
     # Prints a findings document on stdout, the way `claude -p` would.
     # FAKE_AGENT_REVIEW_FAIL=1 exits 3; FAKE_AGENT_REVIEW_COMMIT=1 also commits
     # (a review must not change code: the runner discards it).
