@@ -560,6 +560,8 @@ fill_template() { # fill_template TEMPLATE KEY [MODEL] -> template with the tick
   [[ "$TRACKER" == github ]] && tref="#$key"
   r="${r//\{ticket\}/$tref}"
   r="${r//\{id\}/$(num_of "$key")}"
+  r="${r//\{slug\}/$slug}"
+  r="${r//\{runner\}/$SELF}"
   r="${r//\{worktree\}/$(wt_for "$key")}"
   r="${r//\{report\}/$(report_for "$key")}"
   r="${r//\{branch\}/$(branch_for "$key")}"
