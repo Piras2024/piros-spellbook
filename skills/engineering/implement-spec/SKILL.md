@@ -31,7 +31,8 @@ needs judgment instead of deciding it. It ends by printing the implementers'
 notes, runs `review_command` once if every ticket landed, and writes
 everything to `runs/<run>/summary.md` (its path is the last line printed),
 including each agent's token usage and cost when the agent commands use
-`claude -p ... --output-format json`.
+`claude -p ... --output-format json`. Add `--max-turns {turns}` to those
+commands so an agent stops at the turn budget instead of spending past it.
 Exit 0 means every ticket landed: go to step 4, starting from the summary's
 notes and `review.md` instead of running a second review. Exit 4 means some
 tickets need a human: show the user the summary, and after the fixes,
@@ -49,9 +50,10 @@ tickets need a human: show the user the summary, and after the fixes,
   budgets). Never paste file contents, diffs, or test output into prompts or
   into the orchestrator context.
 - Start every subagent with a fresh context window, not a fork of this one.
-- The runner enforces the budgets (report size, turns per ticket). A rejected
-  report or a blown budget is not an argument: it is the signal to split the
-  ticket and respawn.
+- The runner enforces the budgets (report size, turns per ticket; under
+  `spec run` with JSON output the turns are the agent's measured `num_turns`,
+  not its own count). A rejected report or a blown budget is not an argument:
+  it is the signal to split the ticket and respawn.
 
 ## Steps
 

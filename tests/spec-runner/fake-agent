@@ -17,10 +17,15 @@
 #   notes     valid report with "Notes: NOTE-<ID>" (combine: "bigturns,notes")
 #   deviates  valid report with "Deviations: DEV-<ID>"
 #   none      valid report with explicit "Notes: None." (should stay silent)
+#   capped    like `claude -p --max-turns` when the cap is hit: no report,
+#             JSON subtype error_max_turns, exit 1 (needs FAKE_AGENT_JSON=1)
+#   longrun   valid report claiming Turns: 3, but JSON num_turns is 99
+#   noturns   valid report with no Turns: line
 # Every implement call appends "start ID" / "end ID" to $FAKE_AGENT_LOG, so
 # tests can measure concurrency. FAKE_AGENT_SLEEP sets the work time (1s).
 # merge: resolves shared.txt to "merged" and commits; FAKE_AGENT_MERGE_FAIL=1
-# makes it fail instead.
+# makes it fail instead; FAKE_AGENT_MERGE_CAPPED=1 makes it stop the way a
+# merger at its --max-turns cap does (JSON error_max_turns, exit 1).
 # FAKE_AGENT_JSON=1: finish every command the way `claude -p --output-format
 # json` does, one JSON result line on stdout (after a stderr warning), with
 # usage numbers derived from the ticket id so tests can check the sums.
@@ -28,13 +33,13 @@
 set -euo pipefail
 emit_json() { # emit_json N RESULT-TEXT-ALREADY-JSON-ESCAPED
   [[ "${FAKE_AGENT_JSON:-}" == 1 ]] || return 0
-  local n="$1" t="$1" z=1
+  local n="$1" t="${FAKE_TURNS:-$1}" z=1 sub="${FAKE_SUBTYPE:-success}"
   # Like a slash-command session: zeros in usage and num_turns, real numbers
   # only in modelUsage (split over two models).
   if [[ "${FAKE_AGENT_JSON_SLASH:-}" == 1 ]]; then t=0; z=0; fi
   echo "Warning: this sign-in can end at any time" >&2
-  printf '{"type":"result","subtype":"success","is_error":false,"duration_ms":%d,"num_turns":%d,"result":"%s","total_cost_usd":%s,"usage":{"input_tokens":%d,"cache_creation_input_tokens":%d,"cache_read_input_tokens":%d,"output_tokens":%d,"iterations":[{"input_tokens":1,"output_tokens":1}]},"modelUsage":{"m1":{"inputTokens":%d,"outputTokens":%d,"cacheReadInputTokens":%d,"cacheCreationInputTokens":%d},"m2":{"inputTokens":%d,"outputTokens":%d,"cacheReadInputTokens":%d,"cacheCreationInputTokens":%d}}}\n' \
-    "$((n * 1000))" "$t" "$2" "$(LC_ALL=C awk -v n="$n" 'BEGIN { printf "%.2f", n / 10 }')" \
+  printf '{"type":"result","subtype":"%s","is_error":false,"duration_ms":%d,"num_turns":%d,"result":"%s","total_cost_usd":%s,"usage":{"input_tokens":%d,"cache_creation_input_tokens":%d,"cache_read_input_tokens":%d,"output_tokens":%d,"iterations":[{"input_tokens":1,"output_tokens":1}]},"modelUsage":{"m1":{"inputTokens":%d,"outputTokens":%d,"cacheReadInputTokens":%d,"cacheCreationInputTokens":%d},"m2":{"inputTokens":%d,"outputTokens":%d,"cacheReadInputTokens":%d,"cacheCreationInputTokens":%d}}}\n' \
+    "$sub" "$((n * 1000))" "$t" "$2" "$(LC_ALL=C awk -v n="$n" 'BEGIN { printf "%.2f", n / 10 }')" \
     "$((n * 10 * z))" "$((n * 1000 * z))" "$((n * 2000 * z))" "$((n * 100 * z))" \
     "$((n * 5))" "$((n * 50))" "$((n * 1000))" "$((n * 500))" "$((n * 5))" "$((n * 50))" "$((n * 1000))" "$((n * 500))"
 }
@@ -49,6 +54,9 @@ case "$1" in
     log "start $id"
     if has fail; then log "end $id"; exit 7; fi
     if has slow; then sleep 30; fi
+    if has capped; then
+      log "end $id"; FAKE_SUBTYPE=error_max_turns FAKE_TURNS=51 emit_json "$((10#$id))" ''; exit 1
+    fi
     sleep "${FAKE_AGENT_SLEEP:-1}"
     cd "$wt"
     if has conflict; then f=shared.txt; else f="t-$id.txt"; fi
@@ -59,14 +67,17 @@ case "$1" in
     if ! has noreport; then
       mkdir -p "$(dirname "$report")"
       printf 'Ticket: %s\nFiles: %s\nTests: 1 passed\nTurns: %s\nDeviations: %s\n' "$id" "$f" "$turns" "$dev" > "$report"
+      if has noturns; then grep -v '^Turns:' "$report" > "$report.tmp" && mv "$report.tmp" "$report"; fi
       if has notes; then printf 'Notes: NOTE-%s\n' "$id" >> "$report"; fi
       if has none; then printf 'Notes: None.\n' >> "$report"; fi
     fi
     log "end $id"
+    if has longrun; then export FAKE_TURNS=99; fi
     emit_json "$((10#$id))" 'implemented \"'"$id"'\" (the text mentions \"input_tokens\":999999)'
     ;;
   merge)
     [[ "${FAKE_AGENT_MERGE_FAIL:-}" == 1 ]] && exit 1
+    if [[ "${FAKE_AGENT_MERGE_CAPPED:-}" == 1 ]]; then FAKE_SUBTYPE=error_max_turns emit_json 7 ''; exit 1; fi
     cd "$2"
     printf 'merged\n' > shared.txt
     git add shared.txt && git commit -qm "resolve conflict"
