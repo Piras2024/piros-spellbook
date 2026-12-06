@@ -222,6 +222,9 @@ local_keys() { # ticket file names without .md, in order
   for f in "$ISSUES"/*.md; do
     [[ -e "$f" ]] || continue
     is_ticket_file "$f" || continue
+    if [[ "$(basename "$f")" == *[[:space:]]* ]]; then
+      warn "$(basename "$f"): ticket file names must not contain spaces; skipped"; continue
+    fi
     basename "$f" .md
   done
 }
@@ -533,6 +536,68 @@ spec_ref() { # the spec, as a pointer an agent can follow
   if [[ "$TRACKER" == github ]]; then printf '#%s' "$PARENT"; else printf '%s' "$FEAT_DIR/spec.md"; fi
 }
 
+# --- token usage (claude -p --output-format json) -------------------------
+
+# A JSON result object on one line, as `claude -p --output-format json` prints
+# it. Numbers are read with a plain regex: inside JSON strings every quote is
+# escaped, so `"key":` can only match a real key. No jq or python needed.
+claude_result_line() { grep -E '^[{].*"type":[[:space:]]*"result"' "$1" 2>/dev/null | tail -n 1 || true; }
+
+json_num() { # json_num LINE KEY -> first numeric value of "KEY", or nothing
+  printf '%s' "$1" | grep -oE "\"$2\":[[:space:]]*[0-9][0-9.eE+-]*" | head -n 1 | sed -E 's/^[^:]*:[[:space:]]*//' || true
+}
+
+# Numbers are formatted and summed in the C locale: in a locale with a decimal
+# comma (it_IT, de_DE, ...) awk would print 0,10 and read 0.10 as 0.
+nawk() { LC_ALL=C awk "$@"; }
+
+USAGE_HEADER=$'role\tticket\tturns\tinput\tcache_write\tcache_read\toutput\tcost_usd\tseconds'
+
+record_usage() { # record_usage TSV ROLE KEY LOGFILE: append one row if LOGFILE holds a result
+  local tsv="$1" role="$2" key="$3" line v row="" k
+  line="$(claude_result_line "$4")"
+  [[ -n "$line" ]] || return 0
+  [[ -f "$tsv" ]] || printf '%s\n' "$USAGE_HEADER" > "$tsv"
+  for k in num_turns input_tokens cache_creation_input_tokens cache_read_input_tokens output_tokens total_cost_usd; do
+    v="$(json_num "$line" "$k")"; row="$row"$'\t'"${v:-0}"
+  done
+  v="$(json_num "$line" duration_ms)"
+  printf '%s\t%s%s\t%s\n' "$role" "$key" "$row" "$(nawk -v ms="${v:-0}" 'BEGIN { printf "%.0f", ms / 1000 }')" >> "$tsv"
+}
+
+usage_brief() { # usage_brief LOGFILE -> " ($0.21, 8 turns)" or nothing
+  local line; line="$(claude_result_line "$1")"
+  [[ -n "$line" ]] || return 0
+  nawk -v c="$(json_num "$line" total_cost_usd)" -v t="$(json_num "$line" num_turns)" \
+    'BEGIN { printf " ($%.2f, %d turns)", c, t }'
+}
+
+usage_table() { # usage_table TSV -> markdown table with a total row
+  nawk -F '\t' '
+    function k(n) { return n >= 1000000 ? sprintf("%.1fM", n / 1000000) : (n >= 1000 ? sprintf("%.1fk", n / 1000) : sprintf("%d", n)) }
+    NR == 1 { print "| Agent | Ticket | Turns | Input | Cache write | Cache read | Output | Cost | Time |"
+              print "|---|---|--:|--:|--:|--:|--:|--:|--:|"; next }
+    { printf "| %s | %s | %d | %s | %s | %s | %s | $%.2f | %ds |\n", $1, $2, $3, k($4), k($5), k($6), k($7), $8, $9
+      for (i = 3; i <= 9; i++) t[i] += $i; n++ }
+    END { if (n) printf "| **total** | %d agent run(s) | %d | %s | %s | %s | %s | **$%.2f** | %ds |\n", n, t[3], k(t[4]), k(t[5]), k(t[6]), k(t[7]), t[8], t[9] }
+  ' "$1"
+}
+
+usage_total() { # usage_total TSV -> one-line total
+  nawk -F '\t' 'NR > 1 { c += $8; o += $7; i += $4 + $5 + $6; n++ }
+    END { printf "$%.2f across %d agent run(s): %d input tokens (incl. cache), %d output tokens", c, n, i, o }' "$1"
+}
+
+json_result_text() { # json_result_text LINE -> the "result" string, unescaped, if a JSON tool exists
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$1" | python3 -I -c 'import json, sys; print(json.loads(sys.stdin.read()).get("result", ""))'
+  elif command -v jq >/dev/null 2>&1; then
+    printf '%s' "$1" | jq -r '.result // ""'
+  else
+    return 1
+  fi
+}
+
 # run_review OUTDIR: run review_command once on the integration branch tip, in
 # a throwaway detached worktree so the review can never move the branch.
 # Its stdout becomes OUTDIR/review.md, stderr OUTDIR/review.log. Prints one
@@ -554,6 +619,14 @@ run_review() {
   cmd="${cmd//\{review\}/$out/review.md}"
   cmd="${cmd//\{wall\}/$MAX_WALL}"
   if run_capped_in "$wt" "$MAX_WALL" "$cmd" > "$out/review.md" 2> "$out/review.log"; then c=0; else c=$?; fi
+  # With --output-format json, keep the raw result and make review.md readable.
+  local rline; rline="$(claude_result_line "$out/review.md")"
+  if [[ -n "$rline" ]]; then
+    cp "$out/review.md" "$out/review.json"
+    json_result_text "$rline" > "$out/review.md.tmp" && mv "$out/review.md.tmp" "$out/review.md" \
+      || rm -f "$out/review.md.tmp"
+    record_usage "$out/usage.tsv" reviewer - "$out/review.json"
+  fi
   after="$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)"
   git worktree remove --force "$wt" >/dev/null 2>&1 || true
   git worktree prune
@@ -833,10 +906,12 @@ EOF
       if (( c == 2 )) && [[ -n "$MERGE_CMD" ]]; then
         ev "conflict $key: running merge_command"
         if run_capped_in "$INT_WT" "$MAX_WALL" "$(fill_template "$MERGE_CMD" "$key")" >> "$RUN_DIR/$key.merge.log" 2>&1; then
+          record_usage "$RUN_DIR/usage.tsv" merger "$(label_of "$key")" "$RUN_DIR/$key.merge.log"
           if out="$(sub integrate "$slug" "$key" 2>&1)"; then c=0; else c=$?; fi
           printf '%s\n' "$out" >> "$RUN_DIR/$key.integrate.log"
           (( c == 0 )) || { abort_merge; park "$key" "merge_command ran but integrate still failed (exit $c)"; return; }
         else
+          record_usage "$RUN_DIR/usage.tsv" merger "$(label_of "$key")" "$RUN_DIR/$key.merge.log"
           abort_merge; park "$key" "merge conflict; merge_command failed (log: $RUN_DIR/$key.merge.log)"; return
         fi
       fi
@@ -870,8 +945,9 @@ EOF
         if kill -0 "$pid" 2>/dev/null; then still="$still $e"; continue; fi
         if wait "$pid"; then c=0; else c=$?; fi
         changed=1
+        record_usage "$RUN_DIR/usage.tsv" implementer "$(label_of "$k")" "$RUN_DIR/$k.log"
         if (( c == 0 )); then
-          ev "finished $k"; land "$k"
+          ev "finished $k$(usage_brief "$RUN_DIR/$k.log")"; land "$k"
         elif (( c == 124 )); then
           park "$k" "implementer hit max_wall_seconds=$MAX_WALL (log: $RUN_DIR/$k.log)"
         else
@@ -968,6 +1044,13 @@ EOF
         printf '%s\n' "$run_notes" | sed -E 's/^  ([^ ]+)  /- \1 /'
       fi
       printf '\n## Review\n\n- %s\n' "$review_status"
+      printf '\n## Token usage\n\n'
+      if [[ -f "$RUN_DIR/usage.tsv" ]]; then
+        usage_table "$RUN_DIR/usage.tsv"
+        printf '\nFrom each agent'"'"'s `--output-format json` result. Raw rows: `%s`.\n' "$RUN_DIR/usage.tsv"
+      else
+        printf -- '- not reported: run the agents with `claude -p ... --output-format json` to measure them\n'
+      fi
       printf '\n## Next\n\n'
       if (( not_done > 0 )); then
         printf -- '- Resolve the tickets above, then rerun `spec run %s`.\n' "$slug"
@@ -976,20 +1059,25 @@ EOF
       fi
     } > "$SUMMARY"
 
+    if [[ -f "$RUN_DIR/usage.tsv" ]]; then info "tokens: $(usage_total "$RUN_DIR/usage.tsv")"; fi
     if (( not_done > 0 )); then
       info "needs a human:"; printf '%s' "$summary"
       info "fix those, spec reset $slug <id> where a ticket is parked, then rerun: spec run $slug"
       info "summary: $SUMMARY"
       exit 4
     fi
-    info "review: $review_status"
     info "every ticket is resolved on $INT_BRANCH. Next: read the notes and the review, then spec pr-body $slug"
     info "summary: $SUMMARY"
     ;;
 
   review)
     out="$FEAT_DIR/runs/$(date +%Y%m%d-%H%M%S)-$$-review"
-    if st="$(run_review "$out")"; then info "review: $st"; else die "review: $st"; fi
+    if st="$(run_review "$out")"; then
+      info "review: $st"
+      if [[ -f "$out/usage.tsv" ]]; then info "tokens: $(usage_total "$out/usage.tsv")"; fi
+    else
+      die "review: $st"
+    fi
     ;;
 
   *)

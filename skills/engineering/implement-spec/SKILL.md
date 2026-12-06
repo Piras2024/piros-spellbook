@@ -29,7 +29,9 @@ without an orchestrating agent (overnight, AFK, or simply cheaper),
 claims, spawns, integrates, recomputes the frontier, and parks anything that
 needs judgment instead of deciding it. It ends by printing the implementers'
 notes, runs `review_command` once if every ticket landed, and writes
-everything to `runs/<run>/summary.md` (its path is the last line printed).
+everything to `runs/<run>/summary.md` (its path is the last line printed),
+including each agent's token usage and cost when the agent commands use
+`claude -p ... --output-format json`.
 Exit 0 means every ticket landed: go to step 4, starting from the summary's
 notes and `review.md` instead of running a second review. Exit 4 means some
 tickets need a human: show the user the summary, and after the fixes,

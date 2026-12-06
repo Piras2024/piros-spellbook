@@ -38,8 +38,9 @@ The GitHub tracker needs the `gh` CLI, installed and authenticated.
     issues/<NN>-<name>.md      local tracker: one ticket per file, from 01
     reports/<key>-report.md    implementer reports, both trackers
     runs/<time>-<pid>/         `spec run`: summary.md (the run's result), events.log,
-                               review.md and review.log, one log per implementer,
-                               integrate and merge logs
+                               usage.tsv (token usage), review.md, review.json and
+                               review.log, one log per implementer, integrate and
+                               merge logs
     runs/<time>-<pid>-review/  `spec review`: review.md and review.log
     spec-runner.jsonc          optional feature config, overrides the repo's
 ```
@@ -206,8 +207,27 @@ It needs `spawn_command`, and calls an agent only at the leaves.
    fixes the findings automatically, so there is no review/fix loop.
 7. **Summarize** into `runs/<run>/summary.md`: result and exit code, tickets
    landed in this run, what needs a human and why, implementers' notes, the
-   review's status and path, and the next step. Its path is the last line
-   printed, so an unattended run loses nothing when its terminal is gone.
+   review's status and path, token usage, and the next step. Its path is the
+   last line printed, so an unattended run loses nothing when its terminal is
+   gone.
+
+### Token usage
+
+When an agent command ends with the JSON result line that
+`claude -p ... --output-format json` prints, the runner records that agent's
+real usage: turns, fresh input, cache writes, cache reads, output tokens,
+cost in USD, and time. Implementers, the merger, and the reviewer each get a
+row in `runs/<run>/usage.tsv` (tab-separated, header
+`role ticket turns input cache_write cache_read output cost_usd seconds`, so
+runs can be compared). `summary.md` shows them as a table with a total row,
+the terminal prints the total, and `events.log` shows cost and turns as each
+implementer finishes. `spec review` writes its own `usage.tsv`.
+
+With JSON output the review's stdout is JSON: the runner keeps it as
+`review.json` and writes the result text to `review.md` (this needs
+`python3` or `jq`; without either, `review.md` keeps the raw JSON). Agents
+that print no such line simply have no row; nothing else changes. Numbers
+are read without a JSON tool and summed in the C locale.
 
 After exit 4: fix the cause, `spec reset` each parked ticket you want retried
 (or write its report by hand to keep its work), and rerun `spec run`. One run
@@ -248,6 +268,9 @@ Read from `.scratch/<slug>/spec-runner.jsonc` first, then
 ```
 
 One key per line. Comments start with `//`, so no value may contain `//`.
+
+Add `--output-format json` to every `claude -p` in these commands to measure
+token usage (see "Token usage").
 
 `spawn_command` and `merge_command` are shell templates with placeholders
 `{ticket}` (absolute path of the ticket file, or `#N` on GitHub), `{id}`,

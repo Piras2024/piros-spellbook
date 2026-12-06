@@ -46,3 +46,9 @@ jobs:
       - name: Run tests (macOS system bash 3.2)
         if: runner.os == 'macOS'
         run: RUNNER_BASH=/bin/bash bash tests/spec-runner/run.sh
+
+      - name: Run tests (decimal-comma locale)
+        if: runner.os == 'Linux'
+        run: |
+          sudo locale-gen de_DE.UTF-8 >/dev/null
+          LC_ALL=de_DE.UTF-8 bash tests/spec-runner/run.sh

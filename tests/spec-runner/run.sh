@@ -244,6 +244,13 @@ spec spawn feat 01
 check "JSON escapes in a command template are undone (\\\" and \\\\)" 'code_is 0 && [[ "$OUT" == "a b|c\d|01|" ]]'
 
 # ==========================================================================
+case_name="ticket-name-with-space"
+new_repo local11
+ticket feat 01-a "None"
+printf '**Status:** ready-for-agent\n**Blocked by:** None\n' > ".scratch/feat/issues/02-b c.md"
+spec frontier feat
+check "a ticket file name with a space is skipped with a warning" '[[ "$OUT" == "01-a" ]] && err_has "02-b c.md: ticket file names must not contain spaces"'
+
 case_name="config-and-errors"
 new_repo local9
 ticket feat 01-a "None"
@@ -308,7 +315,9 @@ for i in 1 2 3 4; do ticket feat "0$i-x$i" "None"; done
 run_config feat 1
 plan
 export FAKE_AGENT_LOG="$WORK/agent-$case_name.log"; : > "$FAKE_AGENT_LOG"
-spec run feat --parallel 4
+# Work long enough that all four overlap even on a slow CI machine, where
+# claiming tickets one by one takes a while.
+FAKE_AGENT_SLEEP=3 spec run feat --parallel 4
 check "--parallel overrides max_parallel" 'code_is 0 && [[ "$(max_concurrency)" == 4 ]]'
 spec run feat --parallel 0
 check "--parallel 0 is refused" 'code_is 1 && err_has "positive whole number"'
@@ -461,6 +470,36 @@ rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
 check "without review_command the run still finishes, and says so" 'code_is 0 && out_has "review: not configured" && grep -q "not configured (set review_command)" "$rundir/summary.md"'
 spec review feat
 check "spec review without review_command fails clearly" 'code_is 1 && err_has "set review_command"'
+
+case_name="run-token-usage"
+new_repo run13
+ticket feat 01-a "None"
+ticket feat 02-b "None"
+ticket feat 03-c "01, 02"
+run_config feat 2 '  "merge_command": "'"$AGENT"' merge {integration}",
+  "review_command": "'"$AGENT"' review \"{spec}\" {base} {integration_branch}",'
+plan "01 conflict" "02 conflict"
+FAKE_AGENT_JSON=1 FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+tsv="$rundir/usage.tsv"
+check "usage.tsv has implementers, the merger and the reviewer" 'code_is 0 && [[ "$(cut -f1 "$tsv" | sort | uniq -c | tr -s " " | tr "\n" ";")" == " 3 implementer; 1 merger; 1 reviewer; 1 role;" ]]'
+check "numbers come from the top-level usage, not from strings or nested objects" 'grep -qxF "$(printf "implementer\t01-a\t1\t10\t1000\t2000\t100\t0.10\t1")" "$tsv"'
+check "the merger row is attributed to its ticket" 'grep -q "$(printf "^merger\t0[12]-[ab]\t7\t70\t")" "$tsv"'
+check "terminal prints the run total" 'out_has "tokens: \$2.20 across 5 agent run(s)"'
+check "summary.md has the token table with a total row" 'grep -q "^## Token usage" "$rundir/summary.md" && grep -q "| implementer | 03-c | 3 | 30 | 3.0k | 6.0k | 300 | \$0.30 | 3s |" "$rundir/summary.md" && grep -q "| \*\*total\*\* | 5 agent run(s) | 22 | 220 | 22.0k | 44.0k | 2.2k | \*\*\$2.20\*\* | 22s |" "$rundir/summary.md"'
+check "events show cost and turns per implementer" 'events feat | grep -q "finished 03-c (\$0.30, 3 turns)"'
+check "a JSON review becomes readable review.md, raw kept in review.json" 'grep -qxF -- "- \"quoted\" finding one" "$rundir/review.md" && grep -q "\"type\":\"result\"" "$rundir/review.json"'
+spec review feat
+check "spec review reports its own tokens" 'FAKE_AGENT_JSON=1 spec review feat; code_is 0 && out_has "tokens: \$0.90 across 1 agent run(s)"'
+
+case_name="run-token-usage-absent"
+new_repo run14
+ticket feat 01-a "None"
+run_config feat 1
+plan
+FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "without JSON output: no usage.tsv, no tokens line, summary says how to enable" 'code_is 0 && [[ ! -f "$rundir/usage.tsv" ]] && ! out_has "tokens:" && grep -q "output-format json" "$rundir/summary.md"'
 
 case_name="run-guards"
 new_repo run7
