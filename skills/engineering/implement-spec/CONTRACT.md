@@ -110,7 +110,7 @@ the issues close when the integration PR merges (`spec pr-body` writes the
 
 | Config key             | Default | Meaning                                         |
 |------------------------|---------|-------------------------------------------------|
-| `max_turns_per_ticket` | 50      | turns an implementer may take (see below)       |
+| `max_turns_per_ticket` | 40      | turns an implementer may take (see below)       |
 | `max_report_lines`     | 30      | the report file must be at most this many lines |
 | `max_wall_seconds`     | 3600    | hard cap on `spec spawn`; exit 124 when hit     |
 
@@ -134,6 +134,15 @@ so far. To stop an implementer at the budget instead, pass
 `"subtype":"error_max_turns"`; `spec run` parks the ticket as "hit the turn
 cap" and still records its usage. A `--max-budget-usd` stop is named the
 same way.
+
+A turn is one model call, and every tool call costs one, so the budget is on
+the scale of `num_turns`, not of a human's sense of "steps". The default of
+40 comes from a real run of six tickets sized by `/to-tickets` (a one-function
+helper up to a CLI subcommand with a refactor): implementers took 6 to 26
+turns, mergers 4 to 15, and 40 is the largest times 1.5. Calibrate your own
+from the `turns` column of `runs/*/usage.tsv`: the largest ticket that should
+land, times about 1.5. A cap far above that only lets a stuck agent spend
+more before it stops.
 
 ## Report format (the implementer writes, the runner validates)
 
@@ -275,7 +284,7 @@ Read from `.scratch/<slug>/spec-runner.jsonc` first, then
   "integration_prefix": "integration/",
   "worktree_dir": ".spec-worktrees",
   "notes_dir": "",               // empty: $TMPDIR/spec-notes/<repo>-<slug>
-  "max_turns_per_ticket": 50,
+  "max_turns_per_ticket": 40,
   "max_report_lines": 30,
   "max_wall_seconds": 3600,
   "spawn_command": "",

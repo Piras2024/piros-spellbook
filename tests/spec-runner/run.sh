@@ -139,10 +139,10 @@ new_repo local4
 ticket feat 01-a "None"
 spec claim feat 01
 r="$WORK/r.md"
-printf 'Ticket: x\nFiles: x\nTests: x\nTurns: 41 (budget 50)\nDeviations: None\n' > "$r"
+printf 'Ticket: x\nFiles: x\nTests: x\nTurns: 31 (budget 40)\nDeviations: None\n' > "$r"
 spec accept feat 01 "$r"
 check "Turns with a second number reads the first (bug 3)" 'code_is 0 && [[ -z "$ERR" ]]'
-printf 'Ticket: x\nFiles: x\nTests: x\nTurns: 60 (budget 50)\nDeviations: None\n' > "$r"
+printf 'Ticket: x\nFiles: x\nTests: x\nTurns: 60 (budget 40)\nDeviations: None\n' > "$r"
 spec accept feat 01 "$r"
 check "Turns over budget is rejected with exit 3" 'code_is 3 && err_has "Turns: 60 outside"'
 printf 'Ticket: x\nFiles: x\nTests: x\n**Turns:** 7\nDeviations: None\n' > "$r"
@@ -517,9 +517,9 @@ run_config feat 2
 plan "01 capped" "02 longrun" "03 noturns" "04 bigturns" "05 ok"
 FAKE_AGENT_JSON=1 FAKE_AGENT_LOG="" spec run feat
 rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
-check "an implementer stopped at --max-turns is parked as a turn cap, not as a crash" 'code_is 4 && out_has "01-a" && events feat | grep -q "parked 01-a: implementer hit the turn cap after 51 turns (max_turns_per_ticket=50): split the ticket"'
-check "the capped implementer's tokens are still recorded" 'grep -q "$(printf "^implementer\t01-a\t51\t")" "$rundir/usage.tsv"'
-check "a real num_turns over budget parks the ticket even when the report claims fewer" 'events feat | grep -q "parked 02-b: implementer took 99 turns > max_turns_per_ticket=50: split the ticket"'
+check "an implementer stopped at --max-turns is parked as a turn cap, not as a crash" 'code_is 4 && out_has "01-a" && events feat | grep -q "parked 01-a: implementer hit the turn cap after 41 turns (max_turns_per_ticket=40): split the ticket"'
+check "the capped implementer's tokens are still recorded" 'grep -q "$(printf "^implementer\t01-a\t41\t")" "$rundir/usage.tsv"'
+check "a real num_turns over budget parks the ticket even when the report claims fewer" 'events feat | grep -q "parked 02-b: implementer took 99 turns > max_turns_per_ticket=40: split the ticket"'
 check "the over-budget ticket is not merged" '! git -C .spec-worktrees/feat/_integration ls-files | grep -qx t-02.txt'
 check "with a measured count, a report without Turns: is accepted" 'events feat | grep -q "resolved 03-c"'
 check "with a measured count, a wrong self-reported Turns: 99 does not reject" 'events feat | grep -q "resolved 04-d"'
@@ -545,6 +545,23 @@ spec accept feat 01 "$WORK/noturns-report.md"
 check "spec accept without a measured count rejects a report with no Turns:" 'code_is 3'
 SPEC_REAL_TURNS=7 spec accept feat 01 "$WORK/noturns-report.md"
 check "spec accept with SPEC_REAL_TURNS accepts it" 'code_is 0'
+
+case_name="run-agent-stdin"
+# claude -p appends piped stdin to its prompt: no agent may inherit the
+# runner's stdin (in the fill loop that is the list of frontier tickets).
+new_repo run16
+ticket feat 01-a "None"
+ticket feat 02-b "None"
+ticket feat 03-c "None"
+ticket feat 04-d "None"
+run_config feat 2 '  "merge_command": "'"$AGENT"' merge {integration}",
+  "review_command": "'"$AGENT"' review \"{spec}\" {base} {integration_branch}",'
+plan "01 conflict" "02 conflict"
+export FAKE_AGENT_STDIN_DIR="$WORK/stdin-run16"; mkdir -p "$FAKE_AGENT_STDIN_DIR"
+FAKE_AGENT_LOG="" spec run feat < "$WORK/plan-$case_name"
+check "every implementer, the merger and the reviewer ran" 'code_is 0 && [[ "$(ls "$FAKE_AGENT_STDIN_DIR" | grep -c implement-)" == 4 ]] && ls "$FAKE_AGENT_STDIN_DIR" | grep -q merge- && ls "$FAKE_AGENT_STDIN_DIR" | grep -q review-'
+check "no agent received anything on stdin" '[[ -z "$(cat "$FAKE_AGENT_STDIN_DIR"/*)" ]]'
+unset FAKE_AGENT_STDIN_DIR
 
 case_name="run-guards"
 new_repo run7
