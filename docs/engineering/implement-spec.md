@@ -63,7 +63,7 @@ Partly. People ask because the skills now reach into implementation: "is Sandcas
 
 **Do I have to configure the runner again in every repo?**
 
-No. Put what every repo shares, such as the agent commands and which model plays each role, in `~/.config/spec-runner/spec-runner.jsonc`. A repo's `.scratch/spec-runner.jsonc` and a spec's own `spec-runner.jsonc` still win, one key at a time, so a repo can change its test command and keep your models.
+No. Put what every repo shares, such as the agent commands and which model plays each role, in `~/.config/spec-runner/spec-runner.jsonc`. A repo's `.scratch/spec-runner.jsonc` and a spec's own `spec-runner.jsonc` still win, one key at a time, so a repo can change its test command and keep your models. With opencode, `"preset": "opencode"` supplies all four agent commands from the skill, so your file can hold just the models, and command fixes arrive with plugin updates.
 
 **A ticket's key test was skipped inside its worktree, and it reported green.**
 

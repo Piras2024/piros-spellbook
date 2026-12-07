@@ -125,9 +125,22 @@ cfg() { # cfg KEY DEFAULT
   v="$(cfg_from "$FEAT_CONFIG" "$1")"
   [[ -n "$v" ]] || v="$(cfg_from "$REPO_CONFIG" "$1")"
   [[ -n "$v" ]] || v="$(cfg_from "$USER_CONFIG" "$1")"
+  [[ -n "$v" ]] || v="$(cfg_from "$PRESET_CONFIG" "$1")"
   [[ -n "$v" ]] || v="$2"
   printf '%s' "$v"
 }
+
+# "preset" names a config shipped in ../presets, read after every config file.
+PRESET_DIR="$(cd "$SELF_DIR/../presets" 2>/dev/null && pwd)"
+PRESET_CONFIG=""
+preset="$(cfg preset "")"
+if [[ -n "$preset" ]]; then
+  [[ "$preset" =~ ^[A-Za-z0-9._-]+$ && -n "$PRESET_DIR" && -f "$PRESET_DIR/$preset.jsonc" ]] || {
+    known="$(cd "$PRESET_DIR" 2>/dev/null && ls *.jsonc 2>/dev/null | sed 's/\.jsonc$//' | tr '\n' ' ')"
+    die "unknown preset '$preset' (shipped: ${known:-none})"
+  }
+  PRESET_CONFIG="$PRESET_DIR/$preset.jsonc"
+fi
 
 # `init --github-parent N` must land before the tracker is resolved.
 if [[ "$cmd" == "init" && $# -ge 1 ]]; then
