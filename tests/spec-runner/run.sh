@@ -682,7 +682,6 @@ spec claim feat 01
 spec spawn feat 01
 check "{slug} and {runner} name the spec and the runner script" '[[ "$(cat "$WORK/placeholders")" == "feat $SPEC" ]]'
 rm -r "$XDG_CONFIG_HOME/spec-runner"
-=======
 case_name="run-double-review"
 # Two reviews with different models, then one fix round on the integration
 # branch, guarded by test_command and never repeated.
