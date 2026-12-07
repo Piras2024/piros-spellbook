@@ -288,7 +288,11 @@ checkout and never closes an issue.
 ## Config (all keys optional)
 
 Read from `.scratch/<slug>/spec-runner.jsonc` first, then
-`.scratch/spec-runner.jsonc`, then the defaults:
+`.scratch/spec-runner.jsonc`, then the user config, then the defaults. The
+user config holds what every repo shares, such as the agent commands and
+models: `~/.config/spec-runner/spec-runner.jsonc` (`$XDG_CONFIG_HOME` is
+honoured), or the file `SPEC_RUNNER_USER_CONFIG` names. Each key is looked up
+on its own, so a repo overrides one key and inherits the rest:
 
 ```jsonc
 {
@@ -332,7 +336,8 @@ and merger to stop them at the turn budget (see "Budgets"). For example:
 `spawn_command` and `merge_command` are shell templates with placeholders
 `{ticket}` (absolute path of the ticket file, or `#N` on GitHub), `{id}`,
 `{worktree}` (the ticket's), `{integration}` (the integration worktree),
-`{report}`, `{branch}`, `{turns}` (budget), `{wall}` (time cap), and
+`{report}`, `{branch}`, `{slug}`, `{runner}` (absolute path of this `spec`
+script), `{turns}` (budget), `{wall}` (time cap), and
 `{model}` (`model` in `spawn_command`, `merge_model` in `merge_command`, each
 falling back to `model`). Values
 are substituted as they are, unquoted. Both run under `max_wall_seconds`.
@@ -390,7 +395,7 @@ Any command works, since the templates are plain shell. With
 usage, measured turns, and the turn cap, as with Claude:
 
 ```jsonc
-"spawn_command": "b=\"$(bash <skill-dir>/scripts/spec brief <slug> {id})\" && cd {worktree} && OPENCODE_CONFIG_CONTENT='{\"agents\":{\"spec-implementer\":{\"description\":\"spec runner implementer\",\"mode\":\"primary\",\"steps\":{turns}}}}' opencode run --standalone --format json --auto --agent spec-implementer -m {model} \"You are an implementer subagent for one ticket. Your whole brief follows. $b\"",
+"spawn_command": "b=\"$(bash {runner} brief {slug} {id})\" && cd {worktree} && OPENCODE_CONFIG_CONTENT='{\"agents\":{\"spec-implementer\":{\"description\":\"spec runner implementer\",\"mode\":\"primary\",\"steps\":{turns}}}}' opencode run --standalone --format json --auto --agent spec-implementer -m {model} \"You are an implementer subagent for one ticket. Your whole brief follows. $b\"",
 ```
 
 - `"steps": {turns}` is the turn cap. opencode has no flag for it, so the
