@@ -840,6 +840,17 @@ run_review() { # run_review OUTDIR [NAME] [MODEL] [USAGE-TSV]: one review, outpu
   printf 'failed: review_command exited %s (output: %s, log: %s)%s' "$c" "$out/$base.md" "$out/$base.log" "$extra"; return 1
 }
 
+# all_reviews_none REVIEW-FILE...: true when every review says only "None"
+# (the shipped review prompt's answer for no findings), so there is nothing to fix.
+all_reviews_none() {
+  local r t
+  for r in "$@"; do
+    t="$(LC_ALL=C tr -d '[:space:]*_.`#-' < "$r" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    [[ "$t" == none ]] || return 1
+  done
+  return 0
+}
+
 # run_fix OUTDIR REVIEW-FILE...: one fix round on the integration branch. The
 # fixer reads the reviews, writes the consolidated OUTDIR/review.md, and
 # commits what it fixes (its prompt decides which findings, e.g. only those
@@ -1283,7 +1294,10 @@ EOF
       reviews_ok=""; fix_status=""
       set -- $REVIEW_MODELS
       if (( $# <= 1 )); then
-        if review_status="$(run_review "$RUN_DIR" review "${1:-$REVIEW_MODEL}")"; then reviews_ok="$RUN_DIR/review.md"
+        # With a fix round, review.md is the fixer's output ({review}), so the
+        # lone review must not be it: the fixer would read and overwrite it.
+        one=review; [[ -n "$(cfg fix_command "")" ]] && one=review-1
+        if review_status="$(run_review "$RUN_DIR" "$one" "${1:-$REVIEW_MODEL}")"; then reviews_ok="$RUN_DIR/$one.md"
         else info "review: $review_status" >&2; fi
       else
         # One review per model, one after another (each needs its own worktree).
@@ -1300,6 +1314,8 @@ EOF
       if [[ -n "$(cfg fix_command "")" ]]; then
         if [[ -z "${reviews_ok// /}" ]]; then
           fix_status="skipped: no review succeeded"
+        elif all_reviews_none $reviews_ok; then
+          fix_status="skipped: every review found nothing"
         else
           ev "fixing: one round on $INT_BRANCH"
           if fix_status="$(run_fix "$RUN_DIR" $reviews_ok)"; then :; else info "fix: $fix_status" >&2; fi
