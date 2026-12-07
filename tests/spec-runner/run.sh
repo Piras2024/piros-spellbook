@@ -682,6 +682,33 @@ spec claim feat 01
 spec spawn feat 01
 check "{slug} and {runner} name the spec and the runner script" '[[ "$(cat "$WORK/placeholders")" == "feat $SPEC" ]]'
 rm -r "$XDG_CONFIG_HOME/spec-runner"
+# "preset" loads a config shipped with the skill under every config file, so a
+# user config can hold only the models. The opencode preset's implementer command
+# reaches opencode with the brief, the model, and a valid inline agent capped at the budget.
+mkdir -p "$XDG_CONFIG_HOME/spec-runner" "$WORK/oc-bin"
+printf '{\n  "preset": "opencode",\n  "model": "provider/implementer-model"\n}\n' > "$XDG_CONFIG_HOME/spec-runner/spec-runner.jsonc"
+printf '#!/bin/bash\nprintf "%%s\\n" "$@" > "%s/oc-args"\njq -c . <<<"$OPENCODE_CONFIG_CONTENT" > "%s/oc-config"\n' "$WORK" "$WORK" > "$WORK/oc-bin/opencode"
+chmod +x "$WORK/oc-bin/opencode"
+new_repo user2
+ticket feat 01-a "None"
+spec claim feat 01
+PATH="$WORK/oc-bin:$PATH" spec spawn feat 01
+check "the opencode preset's spawn_command reaches opencode with the model and the brief" 'grep -qx "provider/implementer-model" "$WORK/oc-args" && grep -q "^report format:" "$WORK/oc-args" && grep -qx "spec-implementer" "$WORK/oc-args"'
+check "the opencode preset's inline agent is valid JSON capped at the turn budget" '[[ "$(cat "$WORK/oc-config")" == "{\"agents\":{\"spec-implementer\":{\"description\":\"spec runner implementer\",\"mode\":\"primary\",\"steps\":40}}}" ]]'
+for k in merge_command review_command fix_command; do
+  check "the opencode preset sets $k with {model}" 'grep -q "^  \"$k\": \".*opencode run .*-m {model}" "$REPO/skills/engineering/implement-spec/presets/opencode.jsonc"'
+done
+# Any config file overrides the preset, key by key.
+printf '{\n  "spawn_command": "printf mine > %s/mine"\n}\n' "$WORK" > .scratch/spec-runner.jsonc
+spec reset feat 01 >/dev/null 2>&1; spec claim feat 01
+PATH="$WORK/oc-bin:$PATH" spec spawn feat 01
+check "a config file's spawn_command overrides the preset's" '[[ "$(cat "$WORK/mine")" == "mine" ]]'
+rm .scratch/spec-runner.jsonc
+printf '{\n  "preset": "nope"\n}\n' > .scratch/spec-runner.jsonc
+spec brief feat 01
+check "an unknown preset stops the runner and names the presets" 'code_is 1 && err_has "unknown preset '"'"'nope'"'"'" && err_has "opencode"'
+rm .scratch/spec-runner.jsonc
+rm -r "$XDG_CONFIG_HOME/spec-runner"
 case_name="run-double-review"
 # Two reviews with different models, then one fix round on the integration
 # branch, guarded by test_command and never repeated.
