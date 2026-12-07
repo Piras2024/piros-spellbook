@@ -292,7 +292,13 @@ Read from `.scratch/<slug>/spec-runner.jsonc` first, then
 user config holds what every repo shares, such as the agent commands and
 models: `~/.config/spec-runner/spec-runner.jsonc` (`$XDG_CONFIG_HOME` is
 honoured), or the file `SPEC_RUNNER_USER_CONFIG` names. Each key is looked up
-on its own, so a repo overrides one key and inherits the rest:
+on its own, so a repo overrides one key and inherits the rest.
+
+`"preset"`, set in any of those files, names a config shipped with this skill
+in `presets/` (`"preset": "opencode"` loads `presets/opencode.jsonc`). It is
+read after every config file and before the defaults, so the preset supplies
+the agent commands and your files supply the models and anything else you
+change. An unknown preset stops the runner and lists the shipped ones.
 
 ```jsonc
 {
@@ -392,7 +398,21 @@ environment, not the config file:
 
 Any command works, since the templates are plain shell. With
 [opencode](https://opencode.ai) and `--format json`, `spec run` also gets
-usage, measured turns, and the turn cap, as with Claude:
+usage, measured turns, and the turn cap, as with Claude. The `opencode`
+preset holds all four commands (implementer, merger, reviewer, fixer), so a
+user config can be just the models:
+
+```jsonc
+{
+  "preset": "opencode",
+  "model": "provider/implementer-model",
+  "merge_model": "provider/merger-model",
+  "review_models": "provider/reviewer-a, provider/reviewer-b",
+  "fix_model": "provider/fixer-model"
+}
+```
+
+Its implementer command, for reference:
 
 ```jsonc
 "spawn_command": "b=\"$(bash {runner} brief {slug} {id})\" && cd {worktree} && OPENCODE_CONFIG_CONTENT='{\"agents\":{\"spec-implementer\":{\"description\":\"spec runner implementer\",\"mode\":\"primary\",\"steps\":{turns}}}}' opencode run --standalone --format json --auto --agent spec-implementer -m {model} \"You are an implementer subagent for one ticket. Your whole brief follows. $b\"",
