@@ -131,6 +131,11 @@ case "$1" in
     # Prints a findings document on stdout, the way `claude -p` would.
     # FAKE_AGENT_REVIEW_FAIL=1 exits 3; FAKE_AGENT_REVIEW_COMMIT=1 also commits
     # (a review must not change code: the runner discards it).
+    # FAKE_AGENT_REVIEW_NONE=1 prints only "None" (no findings).
+    if [[ "${FAKE_AGENT_REVIEW_NONE:-}" == 1 ]]; then
+      if [[ -n "${FAKE_AGENT_JSON:-}" ]]; then emit_json 9 'None.'; else echo "None"; fi
+      exit 0
+    fi
     if [[ -n "${FAKE_AGENT_JSON:-}" ]]; then exec 3>&1 1>/dev/null; fi
     echo "# Review of $4 against $3 for spec $2"
     echo "HEAD=$(git rev-parse HEAD)"

@@ -759,6 +759,32 @@ rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
 check "with no successful review the fix is skipped" 'code_is 0 && grep -q "^- fix (prov/fixer): skipped: no review succeeded" "$rundir/summary.md" && ! grep -q "^fix " "$FAKE_MODEL_LOG"'
 spec review feat
 check "spec review alone runs one review per review model, and no fix" 'code_is 0 && out_has "review 1 (prov/glm): done" && out_has "review 2 (prov/ds): done" && ! grep -q "^fix " "$FAKE_MODEL_LOG"'
+# One review model and a fix round: the review must not be the fixer's {review}.
+new_repo run20f
+ticket feat 01-a "None"
+run_config feat 1 '  "model": "prov/impl",
+  "review_model": "prov/glm",
+  "fix_model": "prov/fixer",
+  "review_command": "'"$AGENT"' review \"{spec}\" {base} {integration_branch} {model}",
+  "fix_command": "'"$AGENT"' fix {integration} {review} {model} {reviews}",'
+FAKE_AGENT_JSON=opencode FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "with one review and a fix round the review is review-1.md, kept apart from the fixer's review.md" 'code_is 0 && grep -qx "MODEL=prov/glm" "$rundir/review-1.md" && grep -qx "from: review-1.md" "$rundir/review.md"'
+new_repo run20g
+ticket feat 01-a "None"
+dr_config
+: > "$FAKE_MODEL_LOG"
+FAKE_AGENT_REVIEW_NONE=1 FAKE_AGENT_JSON=opencode FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "when every review says None the fix round is skipped" 'code_is 0 && grep -q "^- fix (prov/fixer): skipped: every review found nothing" "$rundir/summary.md" && ! grep -q "^fix " "$FAKE_MODEL_LOG"'
+new_repo run20h
+ticket feat 01-a "None"
+run_config feat 1 '  "model": "prov/impl",
+  "review_model": "prov/glm",
+  "review_command": "'"$AGENT"' review \"{spec}\" {base} {integration_branch} {model}",'
+FAKE_AGENT_LOG="" spec run feat
+rundir="$(ls -d .scratch/feat/runs/*/ | tail -n1)"; rundir="${rundir%/}"
+check "without a fix round a single review is still review.md" 'code_is 0 && grep -qx "MODEL=prov/glm" "$rundir/review.md" && [[ ! -e "$rundir/review-1.md" ]]'
 unset FAKE_MODEL_LOG
 
 case_name="run-guards"
