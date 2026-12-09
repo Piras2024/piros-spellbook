@@ -1,0 +1,65 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: workload
+displayName: OpenCode AVA
+description: >-
+  The official sbx opencode image, with the AVA provider and sandbox
+  permissions written into opencode.json at sandbox creation. Skills are NOT
+  listed here: the sbx skills store links them into the agent's global skills
+  directory at start.
+sourceUrl: https://github.com/Piras2024/piros-spellbook
+
+build: |
+  FROM docker.io/sbx/opencode:latest
+
+capabilities:
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      files:
+        - path: ${{ kit.env.HOME }}/.config/opencode/opencode.json
+          description: AVA provider and sandbox permissions
+          content: |
+            {
+              "$schema": "https://opencode.ai/config.json",
+              "mcp": {
+                "mcp-gateway": {
+                  "type": "remote",
+                  "url": "http://mcp-gateway.docker.internal/mcp",
+                  "enabled": true,
+                  "headers": {
+                    "Authorization": "Bearer proxy-managed",
+                    "Connection": "close"
+                  }
+                }
+              },
+              "permissions": [
+                { "action": "shell", "resource": "*", "effect": "ask" },
+                { "action": "shell", "resource": "git status *", "effect": "allow" },
+                { "action": "shell", "resource": "git diff *", "effect": "allow" },
+                { "action": "shell", "resource": "git log *", "effect": "allow" },
+                { "action": "shell", "resource": "ls *", "effect": "allow" },
+                { "action": "shell", "resource": "rg *", "effect": "allow" },
+                { "action": "shell", "resource": "git push *", "effect": "deny" },
+                { "action": "shell", "resource": "rm -rf *", "effect": "deny" },
+                { "action": "shell", "resource": "sudo *", "effect": "deny" },
+                { "action": "external_directory", "resource": "*", "effect": "ask" }
+              ],
+              "providers": {
+                "ava": {
+                  "name": "AVA coding",
+                  "env": ["AVA_API_KEY"],
+                  "package": "@opencode/ai/providers/openai-compatible",
+                  "settings": { "baseURL": "https://ava-coding.aidia.it/v1" },
+                  "models": {
+                    "ava-glm": { "name": "GLM" },
+                    "ava-glm-flash": { "name": "GLM flash" },
+                    "ava-ds_pro": { "name": "DeepSeek" },
+                    "ava-flash-4.1": { "name": "DeepSeek flash" },
+                    "ava-hy4-flash": { "name": "Hy4 flash" },
+                    "ava-k2.7-code": { "name": "K2.7 code" },
+                    "ava-inkling-2-small": { "name": "Inkling 2 small" },
+                    "ava-autocomplete": { "name": "AVA autocomplete" }
+                  }
+                }
+              }
+            }
