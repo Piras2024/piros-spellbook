@@ -33,7 +33,8 @@ capabilities:
                 }
               },
               "permissions": [
-                { "action": "*", "resource": "*", "effect": "allow" }
+                { "action": "*", "resource": "*", "effect": "allow" },
+                { "action": "shell", "resource": "*git push*", "effect": "deny" }
               ],
               "providers": {
                 "ava": {
