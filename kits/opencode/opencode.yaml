@@ -43,13 +43,17 @@ capabilities:
                   "package": "@opencode/ai/providers/openai-compatible",
                   "settings": { "baseURL": "https://ava-coding.aidia.it/v1" },
                   "models": {
-                    "ava-glm": { "name": "GLM" },
-                    "ava-glm-flash": { "name": "GLM flash" },
+                    # cost: $ per million tokens, Fireworks list prices.
+                    # ava-ds_pro and ava-autocomplete have no cost: their
+                    # quota matches no published price. Keep in sync with
+                    # ~/.config/opencode/opencode.jsonc.
+                    "ava-glm": { "name": "GLM", "cost": { "input": 1.4, "output": 4.4, "cache": { "read": 0.26 } } },
+                    "ava-glm-flash": { "name": "GLM flash", "cost": { "input": 0.15, "output": 0.5, "cache": { "read": 0.03 } } },
                     "ava-ds_pro": { "name": "DeepSeek" },
-                    "ava-flash-4.1": { "name": "DeepSeek flash" },
-                    "ava-hy4-flash": { "name": "Hy4 flash" },
-                    "ava-k2.7-code": { "name": "K2.7 code" },
-                    "ava-inkling-2-small": { "name": "Inkling 2 small" },
+                    "ava-flash-4.1": { "name": "DeepSeek flash", "cost": { "input": 0.3, "output": 1.2, "cache": { "read": 0.006 } } },
+                    "ava-hy4-flash": { "name": "Hy4 flash", "cost": { "input": 0.07, "output": 0.281, "cache": { "read": 0.003 } } },
+                    "ava-k2.7-code": { "name": "K2.7 code", "cost": { "input": 0.95, "output": 4, "cache": { "read": 0.19 } } },
+                    "ava-inkling-2-small": { "name": "Inkling 2 small", "cost": { "input": 0.3, "output": 1, "cache": { "read": 0.03 } } },
                     "ava-autocomplete": { "name": "AVA autocomplete" }
                   }
                 }
