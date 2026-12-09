@@ -33,16 +33,7 @@ capabilities:
                 }
               },
               "permissions": [
-                { "action": "shell", "resource": "*", "effect": "ask" },
-                { "action": "shell", "resource": "git status *", "effect": "allow" },
-                { "action": "shell", "resource": "git diff *", "effect": "allow" },
-                { "action": "shell", "resource": "git log *", "effect": "allow" },
-                { "action": "shell", "resource": "ls *", "effect": "allow" },
-                { "action": "shell", "resource": "rg *", "effect": "allow" },
-                { "action": "shell", "resource": "git push *", "effect": "deny" },
-                { "action": "shell", "resource": "rm -rf *", "effect": "deny" },
-                { "action": "shell", "resource": "sudo *", "effect": "deny" },
-                { "action": "external_directory", "resource": "*", "effect": "ask" }
+                { "action": "*", "resource": "*", "effect": "allow" }
               ],
               "providers": {
                 "ava": {

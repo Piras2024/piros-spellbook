@@ -15,7 +15,9 @@ The descriptor builds `FROM docker.io/sbx/opencode:latest` and writes
 
 - the AVA provider (`ava-coding.aidia.it`), authenticated through the sbx
   proxy from the global `AVA_API_KEY` secret (never exposed to the sandbox)
-- the sandbox permissions, kept in sync with `~/.config/opencode/opencode.jsonc`
+- yolo permissions: one wildcard allow rule. The container is the guardrail;
+  the workspace mount is still the real repo, so git history and snapshots
+  are the undo path
 - the sbx MCP gateway block, same as the stock kit ships
 
 Skills are not listed in the config: the sbx skills store, fed from this
