@@ -9,13 +9,20 @@ description: >-
   directory at start.
 sourceUrl: https://github.com/Piras2024/piros-spellbook
 
-build: |
-  FROM docker.io/sbx/opencode:latest
-
 capabilities:
   - type: com.docker.sandbox/lifecycle@1
     config:
+      startup:
+        - command: ["/usr/local/bin/generate-commands.sh"]
+          description: Generate slash command wrappers from the linked skills
       files:
+        - path: ${{ kit.env.HOME }}/.config/opencode/cli.json
+          description: Load the AVA CLI plugins in the sandbox TUI
+          content: |
+            {
+              "$schema": "https://opencode.ai/v2/cli.json",
+              "plugins": ["./plugins/ava-usage", "./plugins/ava-brand"]
+            }
         - path: ${{ kit.env.HOME }}/.config/opencode/opencode.json
           description: AVA provider and sandbox permissions
           content: |

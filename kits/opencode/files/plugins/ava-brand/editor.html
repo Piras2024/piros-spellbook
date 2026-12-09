@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AVACODE logo editor</title>
+<style>
+  :root { --bg:#080808; --fg:#ffffff; --accent:#7699fe; --dim:#555; --cell:34px; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:24px; background:var(--bg); color:var(--fg);
+         font:14px/1.5 ui-monospace,Menlo,Consolas,monospace; }
+  h1 { font-size:15px; font-weight:600; margin:0 0 16px; color:var(--dim); }
+  h1 b { color:var(--fg); }
+  .row { display:flex; flex-wrap:wrap; gap:20px; align-items:flex-start; }
+  .panel { border:1px solid #222; border-radius:8px; padding:14px; }
+  .panel h2 { font-size:11px; letter-spacing:.12em; text-transform:uppercase;
+              color:var(--dim); margin:0 0 10px; font-weight:600; }
+  label { color:var(--dim); font-size:12px; }
+  input[type=text] { background:#111; color:var(--fg); border:1px solid #333;
+                     border-radius:4px; padding:4px 8px; font:inherit; width:12ch; }
+  input[type=number] { background:#111; color:var(--fg); border:1px solid #333;
+                       border-radius:4px; padding:2px 6px; font:inherit; width:5ch; }
+  button { background:#161616; color:var(--fg); border:1px solid #333; border-radius:4px;
+           padding:4px 10px; font:inherit; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button.active { background:var(--accent); color:#000; border-color:var(--accent); }
+  :root { --glow:#242c46; }
+  button.glow { color:transparent; }
+  button.glow.t { background:linear-gradient(to bottom, var(--glow) 50%, var(--accent) 50%); }
+  button.glow.b { background:linear-gradient(to bottom, var(--accent) 50%, var(--glow) 50%); }
+  button.glow.l { background:linear-gradient(to right, var(--glow) 50%, var(--accent) 50%); }
+  button.glow.r { background:linear-gradient(to right, var(--accent) 50%, var(--glow) 50%); }
+  button.glowf { color:transparent; }
+  button.glowf.T { background:linear-gradient(to bottom, var(--glow) 50%, #101010 50%); }
+  button.glowf.B { background:linear-gradient(to bottom, #101010 50%, var(--glow) 50%); }
+  button.glowf.L { background:linear-gradient(to right, var(--glow) 50%, #101010 50%); }
+  button.glowf.R { background:linear-gradient(to right, #101010 50%, var(--glow) 50%); }
+  /* letter grids */
+  #letters { display:flex; gap:18px; align-items:flex-start; }
+  .letter { text-align:center; }
+  .letter .glyph { display:grid; gap:2px; margin:6px 0; }
+  .cell { width:var(--cell); height:var(--cell); background:#101010; border:1px solid #1e1e1e;
+          border-radius:3px; display:flex; align-items:center; justify-content:center;
+          font-size:20px; color:var(--fg); cursor:pointer; user-select:none; }
+  .cell:hover { border-color:var(--accent); }
+  .cell.accent { color:var(--accent); }
+  .letter .name { color:var(--dim); font-size:12px; }
+  .wbtn { padding:0 8px; margin:0 2px; }
+  /* preview + snippet */
+  #preview { background:#000; border:1px solid #222; border-radius:6px; padding:10px 16px;
+             font-size:22px; line-height:1.15; white-space:pre; overflow-x:auto; user-select:none; }
+  #preview .prow { display:flex; }
+  #preview .pcell { width:1ch; cursor:crosshair; }
+  #preview .pcell:hover { background:#1c1c1c; outline:1px solid #333; }
+  #preview .a { color:var(--accent); } #preview .b { color:var(--fg); }
+  #metrics { color:var(--dim); font-size:12px; margin-top:8px; }
+  textarea { width:100%; min-height:180px; background:#111; color:#cde3ff; border:1px solid #333;
+             border-radius:4px; padding:10px; font:12px/1.5 ui-monospace,Menlo,Consolas,monospace; }
+  .hint { color:var(--dim); font-size:12px; margin-top:8px; }
+</style>
+</head>
+<body>
+<h1><b>AVACODE</b> logo editor &mdash; paint cells, copy the snippet into <b>tui.tsx</b></h1>
+
+<div class="row">
+  <div class="panel">
+    <h2>Word &amp; brush</h2>
+    <label>word <input id="word" type="text" value="AVACODE" maxlength="12"></label>
+    <label style="margin-left:14px">accent letters
+      <input id="splitN" type="number" min="0" max="12" value="3"></label>
+    <div style="margin-top:10px">
+      brush:
+      <button class="brush active" data-ch="█">█</button>
+      <button class="brush" data-ch="▀">▀</button>
+      <button class="brush" data-ch="▄">▄</button>
+      <button class="brush" data-ch="▌">▌</button>
+      <button class="brush" data-ch="▐">▐</button>
+      <button class="brush" data-ch="▘">▘</button>
+      <button class="brush" data-ch="▝">▝</button>
+      <button class="brush" data-ch="▖">▖</button>
+      <button class="brush" data-ch="▗">▗</button>
+      <button class="brush" data-ch="▚">▚</button>
+      <button class="brush" data-ch="▞">▞</button>
+      <button class="brush" data-ch="·">·</button>
+      <button class="brush" data-ch="•">•</button>
+      <button class="brush" data-ch="●">●</button>
+      <button class="brush" data-ch="▪">▪</button>
+      <button class="brush" data-ch="■">■</button>
+      <button class="brush" data-ch="▬">▬</button>
+      <button class="brush" data-ch="─">─</button>
+      <button class="brush" data-ch="━">━</button>
+      <button class="brush" data-ch="░">░</button>
+      <button class="brush" data-ch="▒">▒</button>
+      <button class="brush" data-ch="▓">▓</button>
+      <button class="brush glow t" data-ch="t" title="solid bottom, glow above">&#9604;&#8593;</button>
+      <button class="brush glow b" data-ch="b" title="solid top, glow below">&#9600;&#8595;</button>
+      <button class="brush glow l" data-ch="l" title="solid right, glow left">&#9616;&#8592;</button>
+      <button class="brush glow r" data-ch="r" title="solid left, glow right">&#9612;&#8594;</button>
+      <button class="brush glowf T" data-ch="T" title="glow above, empty below">&#9600;&#183;</button>
+      <button class="brush glowf B" data-ch="B" title="empty above, glow below">&#9604;&#183;</button>
+      <button class="brush glowf L" data-ch="L" title="glow left, empty right">&#9612;&#183;</button>
+      <button class="brush glowf R" data-ch="R" title="empty left, glow right">&#9616;&#183;</button>
+      <button class="brush" data-ch=" ">erase</button>
+    </div>
+  </div>
+</div>
+
+<div class="row" style="margin-top:16px">
+  <div class="panel">
+    <h2>Letters</h2>
+    <div id="letters"></div>
+    <div class="hint">click/drag to paint &middot; right-click erases &middot; &minus;/+ changes letter width</div>
+  </div>
+
+  <div class="panel" style="flex:1;min-width:340px">
+    <h2>Preview &amp; export</h2>
+    <div id="preview"></div>
+    <div class="hint" style="margin-top:4px">click or drag in the preview to paint &middot; right-click erases</div>
+    <div id="metrics"></div>
+    <textarea id="out" spellcheck="false"></textarea>
+    <button id="copy" style="margin-top:8px">copy snippet</button>
+    <button id="reset" style="margin-left:8px">reload from tui.tsx</button>
+    <span id="status" style="margin-left:12px;font-size:12px"></span>
+    <div class="hint">paste over the <b>GLYPHS</b> table (and update <b>SPLIT</b> if the accent
+      letter count/widths changed) in <b>~/dotfiles/opencode/plugins/ava-brand/tui.tsx</b>,
+      then run <b>opencode reload</b>.</div>
+  </div>
+</div>
+
+<script>
+const KNOWN = {
+  A:[" ▄▄ ","█▀▀█","█  █"], V:["█  █","▐  ▌"," ▐▌ "], C:[" ▄▄▄","█   "," ▀▀▀"],
+  O:[" ▄▄ ","█  █"," ▀▀ "], D:["█▀▀▄","█  █","▀▀▀▀"], E:["████","██  ","████"],
+}
+const COMPOSITE = { t:["▄",.25,0], b:["▀",.25,0], l:["▐",.25,0], r:["▌",.25,0],
+                    T:["▀",.25,1], B:["▄",.25,1], L:["▌",.25,1], R:["▐",.25,1] };
+const SHADES = { "░":.25, "▒":.5, "▓":.75 };
+const ACCENT=[118,153,254], BASE=[255,255,255], BGC=[8,8,8];
+const tint=(rgb,a)=>"#"+rgb.map((x,i)=>Math.round(x*a+BGC[i]*(1-a)).toString(16).padStart(2,"0")).join("");
+const ROWS = 3;
+let brush = "█";
+let state = load();
+
+function load(){
+  try { const s = localStorage.getItem("avacode-logo"); if (s) return JSON.parse(s); } catch {}
+  return { word:"AVACODE", splitN:3,
+           glyphs:Object.fromEntries(Object.entries(KNOWN).map(([k,v])=>[k,[...v]])) };
+}
+function save(){ lastEdit=Date.now(); localStorage.setItem("avacode-logo", JSON.stringify(state)); maybePush(); }
+let lastEdit=0;
+
+let pushTimer=null;
+function maybePush(){
+  clearTimeout(pushTimer);
+  setStatus("saving…");
+  pushTimer=setTimeout(async()=>{
+    try{
+      const r=await fetch("/save",{method:"POST",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify(state)});
+      const j=await r.json();
+      if(!r.ok||j.error) throw new Error(j.error||r.status);
+      setStatus("saved to tui.tsx ✓");
+    }catch(e){ setStatus("offline — use copy-paste",true); }
+  },400);
+}
+function setStatus(t,err){
+  const el=document.getElementById("status");
+  el.textContent=t;
+  el.style.color=err?"#ff6b6b":"var(--dim)";
+}
+const blank = w => Array.from({length:ROWS},()=> " ".repeat(w));
+
+function buildLetters(){
+  const host = document.getElementById("letters");
+  host.innerHTML = "";
+  [...state.word].forEach((ch,li)=>{
+    const d = document.createElement("div"); d.className="letter";
+    const w = state.glyphs[ch]?.[0]?.length || 4;
+    if (!state.glyphs[ch]) state.glyphs[ch] = blank(w);
+    const title = document.createElement("div"); title.className="name";
+    title.innerHTML = `${ch} <button class="wbtn" data-d="-1">&minus;</button>`+
+                      `<button class="wbtn" data-d="1">+</button>`;
+    const grid = document.createElement("div"); grid.className="glyph";
+    d.append(title, grid); host.append(d);
+
+    title.querySelectorAll(".wbtn").forEach(b=>b.onclick=()=>{
+      const nw = Math.max(2, Math.min(8, w + +b.dataset.d));
+      state.glyphs[ch] = state.glyphs[ch].map(r =>
+        nw > w ? r + " ".repeat(nw-w) : r.slice(0,nw));
+      save(); buildLetters(); render();
+    });
+
+    for (let r=0;r<ROWS;r++) for (let c=0;c<w;c++){
+      const cell = document.createElement("div"); cell.className="cell";
+      cell.dataset.r=r; cell.dataset.c=c;
+      if (li < state.splitN) cell.classList.add("accent");
+      cell.onmousedown = e => { e.preventDefault(); paint(ch,r,c,e.button===2?" ":brush); };
+      cell.oncontextmenu = e => e.preventDefault();
+      grid.append(cell);
+    }
+    drawLetter(ch);
+  });
+  // drag painting
+  let down=false;
+  host.onmousedown=()=>down=true;
+  window.addEventListener("mouseup",()=>down=false);
+  host.onmouseover=e=>{
+    if(!down) return;
+    const cell=e.target.closest(".cell"); if(!cell) return;
+    const ch=cell.closest(".letter").querySelector(".name").textContent.trim()[0];
+    paint(ch,+cell.dataset.r,+cell.dataset.c,brush);
+  };
+}
+
+function drawLetter(ch){
+  const host=document.getElementById("letters");
+  const box=[...host.querySelectorAll(".letter")].find(l=>
+    l.querySelector(".name").textContent.trim().startsWith(ch));
+  if(!box) return;
+  const li=[...host.querySelectorAll(".letter")].indexOf(box);
+  const rgb = li < state.splitN ? ACCENT : BASE;
+  box.querySelectorAll(".cell").forEach(cell=>{
+    const chr = state.glyphs[ch][+cell.dataset.r][+cell.dataset.c];
+    const a = SHADES[chr] ?? COMPOSITE[chr]?.[1];
+    const fgMode = COMPOSITE[chr]?.[2];
+    cell.textContent = COMPOSITE[chr]?.[0] ?? (chr===" " ? "\u00a0" : chr);
+    cell.style.background = (!fgMode && a) ? tint(rgb,a) : "";
+    cell.style.color = fgMode && a ? tint(rgb,a) : "";
+  });
+}
+
+function paint(ch,r,c,str){
+  const row=state.glyphs[ch][r];
+  state.glyphs[ch][r]=row.slice(0,c)+str+row.slice(c+str.length);
+  drawLetter(ch); save(); render();
+}
+
+function render(){
+  const word=[...state.word], rows=[0,1,2].map(i=>word.map(c=>state.glyphs[c][i]).join(" "));
+  const split=word.slice(0,state.splitN).reduce((n,c)=>n+state.glyphs[c][0].length,0)
+               + Math.max(0,state.splitN-1);
+  const width=rows[0].length;
+  document.getElementById("preview").innerHTML = "";
+  const el = document.getElementById("preview");
+  const bounds = []; let off = 0;
+  [...word].forEach(ch => {
+    bounds.push({ ch, start: off, w: state.glyphs[ch][0].length });
+    off += state.glyphs[ch][0].length + 1;
+  });
+  rows.forEach((row, r) => {
+    const line = document.createElement("div"); line.className = "prow";
+    [...row].forEach((chr, c) => {
+      const s = document.createElement("span");
+      const b = bounds.find(x => c >= x.start && c < x.start + x.w);
+      if (b) {
+        const a = SHADES[chr] ?? COMPOSITE[chr]?.[1];
+        const fgMode = COMPOSITE[chr]?.[2];
+        const rgbv = c < split ? ACCENT : BASE;
+        s.className = "pcell " + (c < split ? "a" : "b");
+        s.dataset.ch = b.ch; s.dataset.r = r; s.dataset.c = c - b.start;
+        s.textContent = COMPOSITE[chr]?.[0] ?? (chr === " " ? "\u00a0" : chr);
+        s.style.background = (!fgMode && a) ? tint(rgbv,a) : "";
+        s.style.color = fgMode && a ? tint(rgbv,a) : "";
+      } else {
+        s.textContent = "\u00a0";
+      }
+      line.append(s);
+    });
+    el.append(line);
+  });
+  document.getElementById("metrics").textContent =
+    `logo width ${width} · split col ${split} · COVER_WIDTH ${Math.max(39,width+2)}`;
+  const body=word.map(c=>{
+    const g=state.glyphs[c];
+    return `  ${c}: [${g.map(r=>JSON.stringify(r)).join(", ")}],`;
+  }).join("\n");
+  document.getElementById("out").value =
+`const GLYPHS: Record<string, [string, string, string]> = {
+${body}
+}
+
+const WORD = "${state.word}"
+const SPLIT = ${split}
+const COVER_WIDTH = ${Math.max(39,width+2)}`;
+}
+const esc=s=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;");
+
+document.querySelectorAll(".brush").forEach(b=>b.onclick=()=>{
+  document.querySelectorAll(".brush").forEach(x=>x.classList.remove("active"));
+  b.classList.add("active"); brush=b.dataset.ch;
+});
+// paint directly in the preview
+let painting=false, eraseDrag=false;
+const preview=document.getElementById("preview");
+preview.oncontextmenu=e=>e.preventDefault();
+function applyPaint(cell){
+  paint(cell.dataset.ch,+cell.dataset.r,+cell.dataset.c,eraseDrag?" ":brush);
+}
+preview.onmousedown=e=>{
+  const cell=e.target.closest(".pcell"); if(!cell) return;
+  e.preventDefault();
+  painting=true; eraseDrag=(e.button===2);
+  applyPaint(cell);
+};
+preview.onmouseover=e=>{
+  if(!painting) return;
+  const cell=e.target.closest(".pcell"); if(cell) applyPaint(cell);
+};
+window.addEventListener("mouseup",()=>{ painting=false; eraseDrag=false; });
+document.getElementById("word").oninput=e=>{
+  const w=e.target.value.toUpperCase().replace(/[^A-Z]/g,"");
+  e.target.value=w;
+  [...w].forEach(c=>{ if(!state.glyphs[c]) state.glyphs[c]=blank(4); });
+  state.word=w||"A"; save(); buildLetters(); render();
+};
+document.getElementById("splitN").oninput=e=>{
+  state.splitN=Math.max(0,Math.min(state.word.length,+e.target.value||0));
+  save(); buildLetters(); render();
+};
+document.getElementById("copy").onclick=async e=>{
+  await navigator.clipboard.writeText(document.getElementById("out").value);
+  e.target.textContent="copied ✓"; setTimeout(()=>e.target.textContent="copy snippet",1200);
+};
+document.getElementById("reset").onclick=async()=>{
+  try{
+    const j=await (await fetch("/current")).json();
+    if(j.error) throw new Error(j.error);
+    state=j;
+  }catch{
+    state={word:"AVACODE",splitN:3,
+           glyphs:Object.fromEntries(Object.entries(KNOWN).map(([k,v])=>[k,[...v]]))};
+  }
+  document.getElementById("word").value=state.word;
+  document.getElementById("splitN").value=state.splitN;
+  save(); buildLetters(); render();
+};
+
+buildLetters(); render();
+fetch("/current").then(r=>r.json()).then(j=>{
+  if(!j.error){
+    state=j; localStorage.setItem("avacode-logo",JSON.stringify(state));
+    document.getElementById("word").value=j.word;
+    document.getElementById("splitN").value=j.splitN;
+    buildLetters(); render(); setStatus("loaded from tui.tsx");
+  }
+}).catch(()=>setStatus("offline — use copy-paste",true));
+
+const canon = s => JSON.stringify([s.word, s.splitN, [...s.word].map(c=>s.glyphs[c])]);
+setInterval(async()=>{
+  if (Date.now()-lastEdit < 5000) return;
+  try{
+    const j=await (await fetch("/current")).json();
+    if(j.error || canon(j)===canon(state)) return;
+    state=j; localStorage.setItem("avacode-logo",JSON.stringify(state));
+    document.getElementById("word").value=j.word;
+    document.getElementById("splitN").value=j.splitN;
+    buildLetters(); render(); setStatus("synced from tui.tsx");
+  }catch{}
+},3000);
+</script>
+</body>
+</html>
