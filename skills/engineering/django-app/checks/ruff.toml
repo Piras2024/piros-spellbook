@@ -1,0 +1,23 @@
+# django-app skill — isolated lint config for the host project's app-level files.
+#
+# Invoked by checks/run_checks.py as:
+#   ruff check --no-cache --config <this-file> <app-files...>
+#
+# Scope: apps.py, admin.py, choices.py, services/*.py — the app-level
+# surfaces whose style the SKILL.md prose does not restate. The model files
+# are covered by the django-models skill's own ruff config; migrations are
+# generated code and stay out. Line length and formatting belong to the
+# host project's own tooling.
+target-version = "py312"
+
+[lint]
+select = [
+  "DJ",   # flake8-django: DJ001 nullable string fields, DJ007 progress
+          # counts, DJ008 model without __str__, DJ013 @receiver position.
+  "D400", # docstring first line ends with a period.
+  "D401", # docstring first line in imperative mood.
+  "F",    # unused imports and undefined names in the app files.
+]
+ignore = [
+  "E501", # line length belongs to the host project's formatter.
+]

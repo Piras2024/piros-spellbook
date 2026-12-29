@@ -1,0 +1,12 @@
+# Exceptions to the django-app checks. Every entry carries a reason;
+# entries that never match are reported as stale by check_apps.py.
+#
+# Per-project additions at run time (nothing is written into the host
+# project):
+#   --allow "users: admin surface owned by the auth plugin"
+#
+# Example of a file entry:
+# [[exception]]
+# target = "users"              # app_label or app_label.Model, prefix match
+# rules = ["admin", "app-verbose"]  # rules exempted; omit to exempt all
+# reason = "auth admin is provided by allauth"
