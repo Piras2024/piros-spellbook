@@ -1,0 +1,12 @@
+# Exceptions to the django-models checks. Every entry carries a reason;
+# entries that never match are reported as stale by check_models.py.
+#
+# Per-project additions at run time (nothing is written into the host
+# project):
+#   --allow "users.User: third-party base owns the model surface"
+#
+# Example of a file entry:
+# [[exception]]
+# target = "users.User"        # app_label.Model[.field], prefix match
+# rules = ["str", "ordering"]  # rules exempted; omit to exempt all
+# reason = "django-tenant-users owns the model surface"

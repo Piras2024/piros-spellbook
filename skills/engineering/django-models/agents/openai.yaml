@@ -1,0 +1,3 @@
+interface:
+  display_name: "Django Models"
+  short_description: "Write Django models following the house convention"

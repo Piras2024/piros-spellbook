@@ -1,0 +1,21 @@
+# django-models skill — isolated lint config for the host project's model files.
+#
+# Invoked by checks/run_checks.py as:
+#   ruff check --no-cache --config <this-file> <model-files...>
+#
+# Scope: the model-style rules the SKILL.md prose does not restate
+# (block order, nullable strings, missing __str__). Line length and
+# formatting belong to the host project's own tooling.
+target-version = "py312"
+
+[lint]
+select = [
+  "DJ",   # flake8-django: DJ012 model body order, DJ001 nullable string
+          # fields, DJ008 model without __str__, DJ013 @receiver position.
+  "D400", # docstring first line ends with a period.
+  "D401", # docstring first line in imperative mood.
+  "F",    # unused imports and undefined names in the model files.
+]
+ignore = [
+  "E501", # line length belongs to the host project's formatter.
+]
