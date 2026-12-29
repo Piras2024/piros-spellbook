@@ -16,7 +16,7 @@ Usage, from the project root:
 
     python3 <skill-dir>/checks/run_checks.py --project .
 
-Exit code 1 when any group reports violations.
+Exit code 1 when any group reports violations or a check run fails.
 """
 
 from __future__ import annotations
@@ -291,10 +291,10 @@ def run_runtime(
     command: list[str] | None,
     settings: str | None,
     allows: list[str],
-) -> tuple[list[str], list[str]]:
-    """check_models.py under the project's python; (violations, notes)."""
+) -> tuple[list[str], list[str], bool]:
+    """check_models.py under the project's python; (violations, notes, failed)."""
     if command is None:
-        return [], ["runtime: skipped"]
+        return [], ["runtime: skipped"], False
     script = CHECKS_DIR / "check_models.py"
     cmd = [
         *command,
@@ -323,12 +323,22 @@ def run_runtime(
         for line in result.stdout.splitlines()
         if line.lstrip().startswith(("STALE", "checked"))
     ]
+    failed = False
     if result.returncode not in {0, 1}:
+        failed = True
         notes.append(
             f"runtime: failed — "
             f"{(result.stderr or result.stdout).strip().splitlines()[-1]}"
         )
-    return violations, notes
+    elif result.returncode == 1 and not notes:
+        # Return code 1 without the summary line: the script crashed before
+        # printing it (a traceback on stderr). Never fake a clean run.
+        failed = True
+        notes.append(
+            f"runtime: failed — "
+            f"{(result.stderr or result.stdout).strip().splitlines()[-1]}"
+        )
+    return violations, notes, failed
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -340,6 +350,7 @@ def main(argv: list[str] | None = None) -> int:
     apps = discover_apps(project)
     skipped = set(args.skip)
     total_violations = 0
+    failed = False
 
     print(f"django-models checks — {project} ({len(apps)} app(s) discovered)")
 
@@ -364,7 +375,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if "runtime" not in skipped:
         command, notes = resolve_runtime_command(project, args.python)
-        violations, run_notes = run_runtime(
+        violations, run_notes, failed = run_runtime(
             project,
             command,
             args.settings,
@@ -375,8 +386,11 @@ def main(argv: list[str] | None = None) -> int:
         for line in (*violations, *notes, *run_notes):
             print(f"  {line}")
 
-    print(f"\nsummary: {total_violations} violation(s)")
-    return 1 if total_violations else 0
+    print(
+        f"\nsummary: {total_violations} violation(s)"
+        + (" (runtime failed)" if failed else "")
+    )
+    return 1 if total_violations or failed else 0
 
 
 if __name__ == "__main__":

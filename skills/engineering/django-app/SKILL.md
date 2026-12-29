@@ -64,7 +64,9 @@ the router convention, and the command for migrations/tests.
   never through the package, to keep import cycles out of `__init__`.
 - `admin.py`: register every concrete model in one call at scaffold stage.
 - `services/`: service classes with a `run()` entry point, one file per
-  domain area; no free functions. Starts empty until behaviour exists.
+  domain area; no free functions (the `core` kit app is the exception: its
+  `services/` may host free helpers shared by the domain apps). Starts empty
+  until behaviour exists.
 - Generate migrations with `makemigrations` (file-only, no DB access);
   never edit applied migrations.
 
@@ -81,13 +83,19 @@ From the directory holding `manage.py`, with the project's python available:
 
     python3 <skill-dir>/checks/run_checks.py --project .
 
-Two runners cover the ground: this skill's runner audits the app-level
-structure (scaffold layout, `apps.py`, `__all__` re-exports, services,
-admin registration, INSTALLED_APPS, missing migrations); the
-`django-models` runner audits everything inside the models. Run both:
+Two runners cover the ground: this skill's runner reports three groups —
+static (apps.py AppConfig pattern, `models/__init__.py` `__all__` mirroring
+the concrete models, no free functions in services/ with `core` excepted,
+app dotted path in a settings module), ruff (skill lint config over apps.py,
+admin.py, choices.py, services/*.py), runtime (admin registration, lazy
+AppConfig verbose_name, no missing migrations); the `django-models` runner
+audits everything inside the models. Run both:
 
     python3 <skills-dir>/django-models/checks/run_checks.py --project .
 
+- The checks assume settings modules under `config/` (the house layout);
+  projects laying settings out elsewhere get an INSTALLED_APPS "not
+  registered" result.
 - Fix every violation, or add a motivated exception (`--allow
   "app_label: reason"`, or an entry in `checks/allowlist.toml`) for
   third-party-owned surfaces. Unmatched allowlist entries are reported as

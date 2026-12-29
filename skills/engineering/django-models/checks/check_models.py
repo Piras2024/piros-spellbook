@@ -52,6 +52,8 @@ RULE_CONSTRAINT = "constraint-name"
 RULE_HELP = "help-text"
 RULE_REEXPORT = "reexport"
 
+VENV_PATH_PARTS = frozenset({".venv", "venv", "site-packages", "dist-packages"})
+
 MANAGE_PY_SETTINGS_RE = re.compile(
     r"""DJANGO_SETTINGS_MODULE["']\s*,\s*["'](?P<module>[\w.]+)"""
 )
@@ -172,7 +174,9 @@ def iter_project_models(project: Path) -> Iterator[tuple[Any, Any]]:
     """Yield (app_config, model) for models living under the project root.
 
     Apps resolved outside the root (site-packages, vendored code) are
-    third-party by construction and stay out of the audit.
+    third-party by construction and stay out of the audit. Apps inside the
+    project's virtualenv (``.venv``/``venv``/``site-packages``) are
+    third-party by construction and skipped too.
     """
     from django.apps import apps
 
@@ -180,6 +184,8 @@ def iter_project_models(project: Path) -> Iterator[tuple[Any, Any]]:
     for app_config in apps.get_app_configs():
         app_path = Path(app_config.path).resolve()
         if app_path != root and root not in app_path.parents:
+            continue
+        if VENV_PATH_PARTS.intersection(app_path.relative_to(root).parts):
             continue
         for model in app_config.get_models():
             if model._meta.proxy or not model._meta.managed:

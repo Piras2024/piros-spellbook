@@ -45,6 +45,8 @@ RULE_ADMIN = "admin"
 RULE_APP_VERBOSE = "app-verbose"
 RULE_MIGRATIONS = "migrations"
 
+VENV_PATH_PARTS = frozenset({".venv", "venv", "site-packages", "dist-packages"})
+
 MANAGE_PY_SETTINGS_RE = re.compile(
     r"""DJANGO_SETTINGS_MODULE["']\s*,\s*["'](?P<module>[\w.]+)"""
 )
@@ -165,7 +167,9 @@ def iter_project_apps(project: Path) -> Iterator[Any]:
     """Yield app configs whose path lives under the project root.
 
     Apps resolved outside the root (site-packages, vendored code) are
-    third-party by construction and stay out of the audit.
+    third-party by construction and stay out of the audit. Apps inside the
+    project's virtualenv (``.venv``/``venv``/``site-packages``) are
+    third-party too and skipped as well.
     """
     from django.apps import apps
 
@@ -173,6 +177,8 @@ def iter_project_apps(project: Path) -> Iterator[Any]:
     for app_config in apps.get_app_configs():
         app_path = Path(app_config.path).resolve()
         if app_path != root and root not in app_path.parents:
+            continue
+        if VENV_PATH_PARTS.intersection(app_path.relative_to(root).parts):
             continue
         yield app_config
 
@@ -188,18 +194,14 @@ def iter_concrete_models(app_config: Any) -> Iterator[Any]:
 def check_admin(app_config: Any) -> list[Violation]:
     """Require every concrete model to be registered in the admin.
 
-    Skipped when ``django.contrib.admin`` is not installed: ``admin.site``
-    is lazy and cannot set itself up without its app.
+    Skipped by the caller when ``django.contrib.admin`` is not installed:
+    once installed, ``admin.site.is_registered`` is a plain registry check.
     """
     from django.contrib import admin
 
     violations: list[Violation] = []
     for model in iter_concrete_models(app_config):
-        try:
-            registered = admin.site.is_registered(model)
-        except LookupError:
-            return []
-        if not registered:
+        if not admin.site.is_registered(model):
             violations.append(
                 Violation(
                     RULE_ADMIN,
@@ -302,10 +304,12 @@ def main(argv: list[str] | None = None) -> int:
     violations: list[Violation] = []
     app_labels: set[str] = set()
     model_count = 0
+    admin_installed = _admin_installed()
     for app_config in iter_project_apps(project):
         app_labels.add(app_config.label)
         model_count += sum(1 for _ in iter_concrete_models(app_config))
-        violations.extend(check_admin(app_config))
+        if admin_installed:
+            violations.extend(check_admin(app_config))
         violations.extend(check_app_verbose(app_config))
         violations.extend(check_migrations(app_config))
 
@@ -319,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
             allowed.append((violation, entry))
 
     print(f"django-app runtime checks — {project} (settings: {settings})")
-    if not _admin_installed():
+    if not admin_installed:
         print("  NOTE      admin skipped: django.contrib.admin is not installed")
     for violation, entry in allowed:
         print(f"  allowed   {violation.target} [{violation.rule}] {entry.reason}")

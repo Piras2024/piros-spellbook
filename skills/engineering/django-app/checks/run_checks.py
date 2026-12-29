@@ -5,8 +5,8 @@ Runs three groups against a host project and writes nothing into it
 (ruff runs with ``--no-cache``):
 
 - static: AST + filesystem checks on the discovered apps — scaffold
-  layout (models/ package, services/, migrations/, choices.py), apps.py
-  pattern, models/__init__ ``__all__``, no free functions in services/,
+  layout (models/ package, services/ when present), apps.py pattern,
+  models/__init__ ``__all__``, no free functions in services/,
   INSTALLED_APPS registration (any python3, no dependencies);
 - ruff: the skill's lint config over the app-level files (apps.py,
   admin.py, choices.py, services/*.py);
@@ -21,7 +21,7 @@ Usage, from the directory holding ``manage.py``:
 
     python3 <skill-dir>/checks/run_checks.py --project .
 
-Exit code 1 when any group reports violations.
+Exit code 1 when any group reports violations or a check run fails.
 """
 
 from __future__ import annotations
@@ -140,8 +140,6 @@ def discover_apps(project: Path) -> list[AppSources]:
         services_dir = directory / "services"
         if services_dir.is_dir():
             app_files.extend(sorted(services_dir.glob("*.py")))
-        if has_models_package:
-            app_files.append(models_package / "__init__.py")
 
         relative = directory.relative_to(project)
         dotted = ".".join(relative.parts)
@@ -220,11 +218,17 @@ def defined_model_classes(app: AppSources) -> dict[str, bool]:
             for stmt in node.body:
                 if isinstance(stmt, ast.ClassDef) and stmt.name == "Meta":
                     for meta_stmt in stmt.body:
+                        if not isinstance(meta_stmt, (ast.Assign, ast.AnnAssign)):
+                            continue
+                        targets = (
+                            meta_stmt.targets
+                            if isinstance(meta_stmt, ast.Assign)
+                            else [meta_stmt.target]
+                        )
                         if (
-                            isinstance(meta_stmt, ast.Assign)
-                            and any(
+                            any(
                                 isinstance(t, ast.Name) and t.id == "abstract"
-                                for t in meta_stmt.targets
+                                for t in targets
                             )
                             and isinstance(meta_stmt.value, ast.Constant)
                             and meta_stmt.value.value is True
@@ -525,10 +529,10 @@ def run_runtime(
     command: list[str] | None,
     settings: str | None,
     allows: list[str],
-) -> tuple[list[str], list[str]]:
-    """check_apps.py under the project's python; (violations, notes)."""
+) -> tuple[list[str], list[str], bool]:
+    """check_apps.py under the project's python; (violations, notes, failed)."""
     if command is None:
-        return [], ["runtime: skipped"]
+        return [], ["runtime: skipped"], False
     script = CHECKS_DIR / "check_apps.py"
     cmd = [
         *command,
@@ -562,14 +566,16 @@ def run_runtime(
             f"runtime: failed — "
             f"{(result.stderr or result.stdout).strip().splitlines()[-1]}"
         )
-    elif not notes:
+        return violations, notes, True
+    if not notes:
         # Return code 1 without the summary line: the script crashed before
         # printing it (a traceback on stderr). Never fake a clean run.
         notes.append(
             f"runtime: failed — "
             f"{(result.stderr or result.stdout).strip().splitlines()[-1]}"
         )
-    return violations, notes
+        return violations, notes, True
+    return violations, notes, False
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -581,6 +587,7 @@ def main(argv: list[str] | None = None) -> int:
     apps = discover_apps(project)
     skipped = set(args.skip)
     total_violations = 0
+    failed = False
 
     print(f"django-app checks — {project} ({len(apps)} app(s) discovered)")
 
@@ -606,7 +613,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if "runtime" not in skipped:
         command, notes = resolve_runtime_command(project, args.python)
-        violations, run_notes = run_runtime(
+        violations, run_notes, failed = run_runtime(
             project,
             command,
             args.settings,
@@ -614,13 +621,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         total_violations += len(violations)
         print(f"\n[runtime] {len(violations)} violation(s)")
-        for line in (*notes, *run_notes):
-            print(f"  {line}")
-        for line in violations:
+        for line in (*violations, *notes, *run_notes):
             print(f"  {line}")
 
-    print(f"\nsummary: {total_violations} violation(s)")
-    return 1 if total_violations else 0
+    print(
+        f"\nsummary: {total_violations} violation(s)"
+        + (" (runtime failed)" if failed else "")
+    )
+    return 1 if total_violations or failed else 0
 
 
 if __name__ == "__main__":
