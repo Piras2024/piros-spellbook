@@ -1,0 +1,20 @@
+# django-views skill — isolated lint config for the host project's view
+# and urls files.
+#
+# Invoked by checks/run_checks.py as:
+#   ruff check --no-cache --config <this-file> <view-files...>
+#
+# Scope: the view-style rules the SKILL.md prose does not restate
+# (docstring style, unused imports). Line length and formatting belong to
+# the host project's own tooling.
+target-version = "py312"
+
+[lint]
+select = [
+  "D400", # docstring first line ends with a period.
+  "D401", # docstring first line in imperative mood.
+  "F",    # unused imports and undefined names in the view files.
+]
+ignore = [
+  "E501", # line length belongs to the host project's formatter.
+]

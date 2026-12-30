@@ -1,0 +1,3 @@
+interface:
+  display_name: "Django Views"
+  short_description: "Write DRF views the house way: viewsets, urls, services"

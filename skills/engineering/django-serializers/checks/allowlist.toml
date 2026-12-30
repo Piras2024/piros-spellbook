@@ -1,0 +1,13 @@
+# Exceptions to the django-serializers checks. Every entry carries a
+# reason; entries that never match are reported as stale by
+# check_serializers.py.
+#
+# Per-project additions at run time (nothing is written into the host
+# project):
+#   --allow "users.PasswordResetSerializer: owned by dj-rest-auth"
+#
+# Example of a file entry:
+# [[exception]]
+# target = "users.UserSerializer"  # app_label.SerializerName, prefix match
+# rules = ["instantiate", "auto-label"]  # rules exempted; omit to exempt all
+# reason = "instantiated with a bound context by the caller"

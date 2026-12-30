@@ -1,0 +1,3 @@
+interface:
+  display_name: "Django Serializers"
+  short_description: "Write DRF serializers following the house convention"
