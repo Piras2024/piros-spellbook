@@ -1,0 +1,13 @@
+# Exceptions to the django-permissions checks. Every entry carries a
+# reason; entries that never match are reported as stale by
+# check_permissions.py.
+#
+# Per-project additions at run time (nothing is written into the host
+# project):
+#   --allow "users.HasPublicAPIKey: third-party base, built by the library"
+#
+# Example of a file entry:
+# [[exception]]
+# target = "users.IsOperator"  # app_label.PermissionClassName, prefix match
+# rules = ["instantiate"]  # rules exempted; omit to exempt all
+# reason = "instantiated with a per-request group override by the caller"

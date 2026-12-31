@@ -1,0 +1,13 @@
+# Exceptions to the django-testing checks. Every entry carries a
+# reason; entries that never match are reported as stale by
+# check_testing.py.
+#
+# Per-project additions at run time (nothing is written into the host
+# project):
+#   --allow "tests.test_bootstrap: vendored harness, not a test module"
+#
+# Example of a file entry:
+# [[exception]]
+# target = "app.tests.test_slow"  # path prefix or module, prefix match
+# rules = ["sleep", "real-http"]  # rules exempted; omit to exempt all
+# reason = "third-party integration suite executed in a sandboxed job"

@@ -1,0 +1,13 @@
+# Exceptions to the django-filters checks. Every entry carries a
+# reason; entries that never match are reported as stale by
+# check_filters.py.
+#
+# Per-project additions at run time (nothing is written into the host
+# project):
+#   --allow "commercial.DealerFilter: needs a bound tenant request"
+#
+# Example of a file entry:
+# [[exception]]
+# target = "commercial.DealerFilter"  # app_label.FilterSetName, prefix match
+# rules = ["resolve"]  # rules exempted; omit to exempt all
+# reason = "resolves only with a request-bound queryset built by the view"

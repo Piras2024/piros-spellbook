@@ -1,0 +1,13 @@
+# Exceptions to the django-selectors checks. Every entry carries a
+# reason; entries that never match are reported as stale by
+# check_selectors.py.
+#
+# Per-project additions at run time (nothing is written into the host
+# project):
+#   --allow "users.selectors: third-party owned module"
+#
+# Example of a file entry:
+# [[exception]]
+# target = "users.selectors"  # app_label.selectors[.module], prefix match
+# rules = ["import"]  # rules exempted; omit to exempt all
+# reason = "generated module with a third-party import cycle"

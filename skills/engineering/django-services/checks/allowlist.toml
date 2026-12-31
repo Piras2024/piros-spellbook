@@ -1,0 +1,13 @@
+# Exceptions to the django-services checks. Every entry carries a
+# reason; entries that never match are reported as stale by
+# check_services.py.
+#
+# Per-project additions at run time (nothing is written into the host
+# project):
+#   --allow "users.UserManagementService: legacy group service, run() pending"
+#
+# Example of a file entry:
+# [[exception]]
+# target = "users.UserManagementService"  # app_label.ServiceClassName, prefix match
+# rules = ["kw-only"]  # rules exempted; omit to exempt all
+# reason = "domain group service on the BaseService shape, not run()-style"

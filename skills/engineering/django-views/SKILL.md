@@ -85,10 +85,12 @@ serializer and queryset and imports under the project's Django).
   `--allow "app.ViewSet: reason"` or an entry in
   `checks/allowlist.toml`; unmatched entries are reported as stale.
 - The runner bootstrap (settings detection from `manage.py`, allowlist
-  and violation machinery) is duplicated across the four house skills by
+  and violation machinery) is duplicated across the house skills by
   design (each must run standalone, also piped through stdin in docker):
   when fixing it in one skill, apply the same fix to
-  `django-serializers`, `django-models`, and `django-app`.
+  `django-serializers`, `django-models`, `django-app`,
+  `django-services`, `django-selectors`, `django-filters`,
+  `django-permissions`, and `django-testing`.
 - Docker-only projects: run the runtime group inside the container —
   `docker compose exec -T web python - --project /app <
   <skill-dir>/checks/check_views.py` (adjust the service and path); the
